@@ -28,6 +28,7 @@ EXACT={"Cargo.toml","Cargo.lock","server/Cargo.toml","README.md","Makefile","bin
         "scripts/deploy-server.py","docs/server-deployment.md",
          "scripts/manage-server.py","scripts/manage.sh","scripts/checkout-update.py",
          "scripts/clean-build-worktrees.py",
+         "scripts/source-roots.py","scripts/source-roots-guard.py","docs/source-roots.md",
          "scripts/build.sh","scripts/publish.py","docs/make-workflow.md",
          "docs/library-deletion.md",
         "scripts/migrate-pilot-layout.py","scripts/server-install.py",
@@ -129,7 +130,7 @@ def stage(root, prefix):
     return destination
 
 
-def current_schema():
+def database_environment():
     url=urllib.parse.urlsplit(os.environ["PHOTOS_DATABASE_URL"])
     schema=os.environ.get("PHOTOS_DATABASE_SCHEMA","photos")
     if url.scheme not in ["postgres","postgresql"] or not re.fullmatch("[a-z0-9_]{1,60}",schema):
@@ -139,10 +140,107 @@ def current_schema():
         "PGDATABASE":url.path.lstrip("/")}
     for key,value in urllib.parse.parse_qsl(url.query):
         if key in ["sslmode","sslrootcert"]:env[{"sslmode":"PGSSLMODE","sslrootcert":"PGSSLROOTCERT"}[key]]=value
-    binary=str(Path(os.environ["PHOTOS_PG_BIN"])/"psql") if os.environ.get("PHOTOS_PG_BIN") else "psql"
+    env["PGCONNECT_TIMEOUT"]="10"
+    return schema,env
+
+
+def pg_binary(name):
+    return str(Path(os.environ["PHOTOS_PG_BIN"])/name) if os.environ.get("PHOTOS_PG_BIN") else name
+
+
+def current_schema():
+    schema,env=database_environment()
+    binary=pg_binary("psql")
     result=subprocess.run([binary,"-XAt","-v","ON_ERROR_STOP=1","-c",f'SELECT max(version) FROM "{schema}"._sqlx_migrations'],
                           env=env,check=True,capture_output=True,text=True,timeout=15)
     return schema,int(result.stdout.strip())
+
+
+def synced_file(path, content):
+    with path.open("xb") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def sync_directory(path):
+    fd=os.open(path,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def catalog_checkpoint(destination, state, release_id):
+    """Stopped-service checkpoint only: never open an app binary or media tree.
+
+    The native schema dump includes file-operation/recovery journals and all
+    catalog tables. It is NOT a media backup and cannot restore lost originals.
+    """
+    if not re.fullmatch("photos-[a-f0-9]{20}",release_id):raise ValueError("Invalid release identifier")
+    if destination.exists() or destination.is_symlink():raise ValueError("Checkpoint destination must not exist")
+    parent=destination.parent
+    if parent.resolve()!=parent or state.resolve()!=state:raise ValueError("Checkpoint/state paths must be canonical")
+    with (state/"process.lock").open("r+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        schema,version=current_schema()
+        _,env=database_environment()
+        # Same conservative database-only reserve estimate as the full backup,
+        # without counting or inspecting any media.
+        result=subprocess.run([pg_binary("psql"),"-XAt","-v","ON_ERROR_STOP=1","-c",
+            "SELECT COALESCE(sum(pg_total_relation_size(c.oid)),0)::bigint "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            f"WHERE n.nspname='{schema}' AND c.relkind IN ('r','p','m')"],
+            env=env,check=True,capture_output=True,text=True,timeout=15)
+        size=int(result.stdout.strip())
+        reserve=int(os.environ["PHOTOS_RESERVE_BYTES"])
+        if size<0 or reserve<0:raise ValueError("Invalid checkpoint storage estimate")
+        if shutil.disk_usage(parent).free < reserve+size*8+64*1024*1024:
+            raise ValueError("Insufficient space for catalog checkpoint and reserve")
+        destination.mkdir(mode=0o700)
+        destination.chmod(0o700)
+        dump=destination/"photos.dump"
+        with dump.open("xb") as output:
+            subprocess.run([pg_binary("pg_dump"),"--no-password","--lock-wait-timeout=10s",
+                "--format=custom","--no-owner","--no-acl","--schema",schema],
+                stdout=output,stderr=subprocess.PIPE,env=env,check=True,timeout=900)
+            output.flush()
+            os.fsync(output.fileno())
+        subprocess.run([pg_binary("pg_restore"),"--list",str(dump)],env=env,
+            check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=60)
+        if current_schema()!=(schema,version):raise ValueError("Database schema changed during checkpoint")
+        if shutil.disk_usage(parent).free<reserve:raise ValueError("Checkpoint exhausted storage reserve")
+        manifest={"format":"photos-update-catalog-v1","migration_version":version,
+            "database_schema":schema,"created_at":int(time.time()),"release":release_id,
+            "dump_sha256":digest(dump),"media_included":False}
+        synced_file(destination/"manifest.json",(json.dumps(manifest,indent=2)+"\n").encode())
+        synced_file(destination/"COMPLETE",b"catalog-only")
+        sync_directory(destination)
+        sync_directory(parent)
+    return destination
+
+
+def validate_checkpoint(backup, schema, version):
+    snapshot=json.loads((backup/"manifest.json").read_text())
+    marker=(backup/"COMPLETE").read_text()
+    catalog=snapshot.get("format")=="photos-update-catalog-v1"
+    if snapshot.get("migration_version")!=version or snapshot.get("database_schema")!=schema:
+        raise ValueError("Checkpoint schema differs")
+    if catalog:
+        if marker!="catalog-only" or snapshot.get("media_included") is not False:
+            raise ValueError("A complete catalog-only checkpoint is required")
+        if not re.fullmatch("photos-[a-f0-9]{20}",snapshot.get("release","")):
+            raise ValueError("Checkpoint release identity differs")
+        files=[("photos.dump","dump_sha256")]
+    else:
+        # Retain recovery compatibility with already-created legacy full backups.
+        if marker!="full" or snapshot.get("format") not in ("photos-postgres-v1","photos-postgres-v2"):
+            raise ValueError("A complete catalog checkpoint or legacy full snapshot is required")
+        files=[("catalog.jsonl","catalog_sha256"),("photos.dump","dump_sha256")]
+    if not 0<=time.time()-snapshot.get("created_at",0)<=86400:
+        raise ValueError("Take a fresh pre-upgrade checkpoint (within 24 hours)")
+    for filename,key in files:
+        if snapshot.get(key)!=digest(backup/filename):
+            raise ValueError("Pre-upgrade checkpoint integrity failed")
+    return snapshot
 
 
 def activate(prefix, release_id, state, backup):
@@ -155,12 +253,7 @@ def activate(prefix, release_id, state, backup):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         schema,version=current_schema()
         if info["schema_version"]<version:raise ValueError("Rollback blocked: binary predates the database schema; restore matching backup to empty storage first")
-        snapshot=json.loads((backup/"manifest.json").read_text())
-        if (backup/"COMPLETE").read_text()!="full" or snapshot.get("migration_version")!=version or snapshot.get("database_schema")!=schema:
-            raise ValueError("A complete full snapshot of the current schema is required")
-        if not 0<=time.time()-snapshot.get("created_at",0)<=86400:raise ValueError("Take a fresh pre-upgrade snapshot (within 24 hours)")
-        for filename,key in [("catalog.jsonl","catalog_sha256"),("photos.dump","dump_sha256")]:
-            if snapshot.get(key)!=digest(backup/filename):raise ValueError("Pre-upgrade snapshot metadata integrity failed")
+        validate_checkpoint(backup,schema,version)
         link=prefix/"current"
         if link.exists() and not link.is_symlink():raise ValueError("Refusing to replace a real current directory")
         temporary=prefix/(".current-"+os.urandom(8).hex())
@@ -184,8 +277,11 @@ def main():
     p=commands.add_parser("activate")
     p.add_argument("release");p.add_argument("--prefix",type=Path,default=Path("/opt/photos"))
     p.add_argument("--state",type=Path,required=True);p.add_argument("--backup",type=Path,required=True);p.add_argument("--execute",action="store_true")
+    p=commands.add_parser("catalog-checkpoint")
+    p.add_argument("destination",type=Path);p.add_argument("--state",type=Path,required=True)
+    p.add_argument("--release",required=True);p.add_argument("--execute",action="store_true")
     args=parser.parse_args()
-    if args.action in ["seal","stage","activate"] and not args.execute:parser.error("Review paths, stop the service, then pass --execute")
+    if args.action in ["seal","stage","activate","catalog-checkpoint"] and not args.execute:parser.error("Review paths, stop the service, then pass --execute")
     if args.action=="package":
         if not args.output.resolve().is_relative_to((ROOT/"data").resolve()):parser.error("Local bundles belong under ignored data/")
         print(json.dumps(package(ROOT,args.output)))
@@ -193,6 +289,7 @@ def main():
     elif args.action=="seal":
         (args.directory/"release.json").write_text(json.dumps(manifest(args.directory),indent=2)+"\n")
     elif args.action=="stage":print(stage(args.directory,args.prefix.resolve()))
+    elif args.action=="catalog-checkpoint":print(catalog_checkpoint(args.destination,args.state,args.release))
     else:print(activate(args.prefix.resolve(),args.release,args.state,args.backup))
 
 

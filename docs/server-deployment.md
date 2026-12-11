@@ -8,6 +8,10 @@ After completing initial deployment, use the [Make workflow](make-workflow.md)
 for routine `make update`, `status`, `logs`, `rollback` and `recover`.
 The first-install helper below is not reused as an upgrade command.
 
+To add real media folders after updating the application, follow
+[source-root approval](source-roots.md): `make source-preview`, `source-add` and
+guarded `source-recover`. The initial demo-only layout remains supported.
+
 All infrastructure uses permanent `photos` names from the start. Only the
 sample source/library is called `demo`. There is no later promotion/rename step.
 If you already completed the historical bootstrap under old names, run the

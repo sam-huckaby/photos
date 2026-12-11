@@ -2,8 +2,8 @@
 """Photos-only update/rollback/recovery. Called by make, never sudo make.
 
 No nginx/tunnel/package/role changes, media adoption, retention or data restores.
-Every transition stops Photos, takes a full snapshot with the OLD binary before
-migration, then activates the candidate. Never restart old code on a newer schema.
+Every transition stops Photos and checkpoints PostgreSQL without opening an app
+binary or copying media. Never restart old code on a newer schema.
 """
 import argparse
 import copy
@@ -148,7 +148,8 @@ def task(state, operation, directory, command, name, *, timeout):
     operation["task"] = unit
     save(state)
     argv = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--unit=" + unit]
-    properties = [*deploy.PROPERTIES, f"WorkingDirectory={directory}", f"EnvironmentFile={deploy.ENV}",
+    deploy.verify_source_mounts()
+    properties = [*deploy.maintenance_properties(), f"WorkingDirectory={directory}", f"EnvironmentFile={deploy.ENV}",
                   f"Environment=PATH={directory}/deploy/media-sandbox:/usr/bin:/bin",
                   f"RuntimeMaxSec={timeout}", "TimeoutStopSec=30", "KillMode=control-group"]
     for value in properties:
@@ -183,6 +184,18 @@ def activate(target, snapshot):
     deploy.run(["/usr/bin/python3", "-B", "-I", Path(__file__).with_name("release.py"),
                 "activate", target, "--prefix", deploy.PREFIX, "--state", deploy.STORAGE / "state",
                 "--backup", snapshot, "--execute"], env=ENVIRONMENT | deploy.environment())
+
+
+def checkpoint_tools(current, target):
+    # Both releases were inventory/ownership verified by preflight/transition.
+    # After rolling back to legacy code, a second same-schema rollback must
+    # still use the retained checkpoint-capable helper, not the legacy CLI.
+    for value in (target, current):
+        directory = deploy.PREFIX / "releases" / value
+        script = directory / "scripts/release.py"
+        if script.is_file() and "\ndef catalog_checkpoint(" in script.read_text():
+            return directory
+    raise Refused("No verified catalog-checkpoint helper available; use make update first")
 
 
 def wait_healthy(receipt):
@@ -309,10 +322,14 @@ def transition(args, setup, user, state):
         deploy.run(["systemctl", "stop", deploy.SERVICE])
         process_idle()
         checkpoint(state, operation, "snapshotting")
-        old = deploy.PREFIX / "releases" / old_info["id"]
-        # OLD binary only: opening the new app could migrate before this backup.
-        task(state, operation, old, [old / "bin/photos", "backup", operation["snapshot"], "--include-originals"],
-             "backup", timeout=args.backup_timeout)
+        # Use the reviewed Python helper, not either application binary: the
+        # currently installed binary may predate catalog-only checkpoints, while
+        # opening the candidate binary here could migrate before the dump.
+        tools = checkpoint_tools(old_info["id"], target)
+        task(state, operation, tools, ["/usr/bin/python3", "-B", "-I", tools / "scripts/release.py",
+              "catalog-checkpoint", operation["snapshot"], "--state", deploy.STORAGE / "state",
+              "--release", old_info["id"], "--execute"],
+              "backup", timeout=args.backup_timeout)
         require(db_version() == version, "Database changed during backup")
         checkpoint(state, operation, "snapshot-complete")
         unchanged(setup, receipt, previous)
@@ -332,7 +349,7 @@ def transition(args, setup, user, state):
         state["current"], state["previous"] = target, old_info["id"]
         state["last_snapshot"] = operation["snapshot"]
         checkpoint(state, operation, "complete")
-        print(f"Photos healthy: {target}. Previous: {old_info['id']}. Local full snapshot retained; independent protection remains unverified.")
+        print(f"Photos healthy: {target}. Previous: {old_info['id']}. Catalog-only checkpoint retained; no media copied. Independent media backup remains your responsibility.")
     except BaseException as error:
         # No old-code restart is attempted without querying the actual live schema.
         operation["error_type"] = type(error).__name__
@@ -350,6 +367,13 @@ def status(setup):
     state = lifecycle()
     receipt = deploy.load_state(setup)
     print("Recorded release: " + receipt["release"])
+    roots_operation = deploy.STORAGE / "source-roots-operation.json"
+    if roots_operation.exists() or roots_operation.is_symlink():
+        deploy.private_file(roots_operation)
+        source = json.loads(roots_operation.read_text())
+        print("Source configuration: " + str(source.get("phase")))
+        if source.get("phase") not in ("complete", "recovered"):
+            print("Source configuration is pending; use make source-recover, not make recover.")
     try:
         print("Actual current: " + current_id())
     except (Refused, OSError, ValueError) as error:
@@ -391,8 +415,8 @@ def main():
         receipt, info, version, _ = preflight(setup, state)
         print(f"Read-only preflight: {receipt['release']}; schema {version}.")
         print(f"Managed Trash with verified resources already 30 days old: {eligible_managed_trash()}. Releases with automatic retention will permanently clean these after startup; backups/snapshots are not purged.")
-        print("Update: checkout build -> stop only Photos -> OLD-binary full snapshot -> activate -> migrate -> start/readiness.")
-        print("No git pull/build, service changes, snapshot or migration performed by this preview. Snapshots include entire registered sources and may be large.")
+        print("Update: checkout build -> stop only Photos -> catalog-only PostgreSQL checkpoint -> activate -> migrate -> start/readiness.")
+        print("No git pull/build, service changes, checkpoint or migration performed by this preview. Update checkpoints never copy originals, source trees, Trash or previews; they are not media backups.")
         return 0
     if args.action in ("update", "rollback"):
         preflight(setup, state)  # transition repeats this under lock.

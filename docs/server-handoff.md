@@ -178,7 +178,9 @@ transient unit loads only the reviewed protected service configuration; do not
 substitute a broad unreviewed `sudo -E` environment.
 
 Activation requires the state process lock, a matching Linux architecture, a
-fresh full snapshot of the current schema and intact metadata checksums. It only
+fresh catalog-only checkpoint (or legacy full snapshot) of the current schema
+and intact metadata checksums. Routine Make updates create no media copies; the
+manual full-backup example above is a separate explicit operation. Activation only
 switches a symlink: it never runs migrations or starts/stops services. It refuses
 an older binary when the database schema is newer.
 

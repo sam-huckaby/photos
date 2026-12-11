@@ -256,21 +256,23 @@ pub async fn add_source(
     }
     for protected in [&app.config.data, &app.config.cache, &app.config.originals] {
         let protected = protected.canonicalize()?;
-        if path.starts_with(&protected) || protected.starts_with(&path) {
-            return Err(Error::bad(
-                "Source must not overlap application state, cache, or managed originals",
-            ));
-        }
+        crate::source_backup::separate(&path, &protected).map_err(|_| {
+            Error::bad(
+                "Source must not overlap or alias application state, cache, or managed originals",
+            )
+        })?;
     }
     let _guard = app.writes.lock().await;
-    for existing in db::query("SELECT path FROM library_sources WHERE NOT retired")
+    for existing in db::query("SELECT path,device,inode FROM library_sources WHERE NOT retired")
         .fetch_all(&app.db)
         .await?
     {
-        let existing = PathBuf::from(existing.get::<String, _>("path"));
-        if path.starts_with(&existing) || existing.starts_with(&path) {
+        if device == existing.get::<i64, _>("device") && inode == existing.get::<i64, _>("inode") {
             return Err(Error::bad("Source overlaps an existing configured source"));
         }
+        let existing = PathBuf::from(existing.get::<String, _>("path"));
+        crate::source_backup::separate(&path, &existing)
+            .map_err(|_| Error::bad("Source overlaps or aliases an existing configured source"))?;
     }
     let source = id();
     db::query("INSERT INTO library_sources(id,library_id,path,device,inode,created_at) VALUES(?,?,?,?,?,?)")

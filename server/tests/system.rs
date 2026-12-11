@@ -1497,6 +1497,47 @@ async fn source_configuration_is_allowlisted_and_joint_membership_is_explicit() 
     );
 }
 
+#[tokio::test]
+async fn source_registration_refuses_saved_device_inode_aliases_even_if_old_path_is_offline() {
+    let t = Test::new().await;
+    let (root, source) = external_source(&t).await;
+    // Disposable catalog fixture for a case/bind alias whose old path is absent.
+    // The saved physical identity still reserves the original source.
+    sqlx::query("UPDATE library_sources SET path=? WHERE id=?")
+        .bind(t._temp.path().join("offline-alias").to_str().unwrap())
+        .bind(source)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    let other = t
+        .req("POST", "/libraries", Some(json!({"name":"Other library"})))
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let result = t
+        .req(
+            "POST",
+            &format!("/libraries/{other}/sources"),
+            Some(json!({"path":root})),
+        )
+        .await;
+    assert_eq!(result.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        tokio::fs::read(root.join("one.jpg")).await.unwrap(),
+        b"external-one"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<i64>("SELECT count(*) FROM library_sources WHERE library_id=?")
+            .bind(other)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
 impl Test {
     async fn visual_fixture(&mut self) {
         let script = self._temp.path().join("visual-fixture.py");

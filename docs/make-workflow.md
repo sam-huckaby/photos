@@ -79,17 +79,17 @@ sensitive. Status/logs remain usable without a running database where possible.
    root-owned service/site identity, no unit drop-ins, saved configuration,
    current schema, readiness, previous-release identity and no pending operation.
    An already-active identical release is a no-op.
-5. Proceeds without a typed confirmation. **Stop every external writer of registered sources
-   and managed originals before running the command.** The helper can stop Photos only;
-   it cannot pause unrelated apps or prove a private route on your behalf.
+5. Proceeds without a typed confirmation. The helper stops Photos only; it cannot
+   pause unrelated apps or prove a private route on your behalf.
 6. Acquires the cross-checkout Photos deployment lock. Stages/verifies the new
-   release, stops **only `photos.service`**, and takes a complete full snapshot
-   with the **old binary**, before any candidate schema migration.
+   release, stops **only `photos.service`**, and takes a catalog-only PostgreSQL
+   checkpoint before any candidate schema migration. Neither app binary is
+   opened to create it, so the first update from older code is supported.
 7. Uses the existing snapshot/schema-guarded activator, then runs the candidate's
    offline `doctor`/migrations under the service's bounded profile.
 8. Starts only Photos, checks backend readiness and, if enabled, configured
    verified HTTPS/private-access checks. Records `/opt/photos/previous`, the
-   root-private lifecycle receipt and the local full snapshot.
+   root-private lifecycle receipt and the local catalog checkpoint.
 9. Retains exactly one checkout-local release package, not a package per attempt.
    On the next packaging attempt, verifies its receipt, hashes, paths and ownership
    before replacing it. Unexpected edits/files, symlinks or ownership refuse
@@ -131,14 +131,16 @@ of a routine update. If the new coordinator's service/site templates differ
 from installed files, it refuses for separate operator review rather than
 silently rewriting shared configuration.
 
-## Snapshot cost and independent protection
+## Catalog checkpoint cost and independent protection
 
-Local deployment snapshots are retained below
-`/var/lib/photos/deploy-snapshots/`. They include **all managed originals and
-entire registered source trees**, including sidecars/Trash, not just new files.
-Allow enough space and downtime. Low space, changing sources, unfinished moves
-or incomplete snapshots refuse activation/migration. No old snapshots are
-automatically purged.
+Local deployment checkpoints are retained below
+`/var/lib/photos/deploy-snapshots/`. Each contains a native PostgreSQL schema dump
+(including catalog, source references, embeddings and recovery journals), a
+checksummed manifest and a completion marker. **No original, registered source
+tree, sidecar, Trash file, thumbnail or preview is copied or traversed.** Required
+space scales with the database, not the photo collection. Low space, an unreadable
+dump, a live process lock or an incomplete checkpoint refuses activation/migration.
+No old snapshots/checkpoints are automatically purged.
 
 Default snapshot task budget is one hour; explicitly increase it if needed:
 
@@ -146,16 +148,19 @@ Default snapshot task budget is one hour; explicitly increase it if needed:
 make update PHOTOS_BACKUP_TIMEOUT=7200
 ```
 
-The allowed range is 60–86400 seconds. These same-disk snapshots are activation
-safeguards, **not independent/off-site protection**. Independent restore,
-filesystem/security/fidelity acceptance remains required before real adoption.
+The allowed range is 60–86400 seconds. These same-disk checkpoints are database
+activation safeguards, **not media backups or independent/off-site protection**.
+They cannot recover missing/deleted originals. Explicit full-media backup and
+isolated full restore commands are unchanged; retain your independent media
+backup. Old full deployment snapshots remain untouched and are accepted for
+interrupted-operation recovery. Checkpoints do not update full-backup freshness.
 
 ## Rollback and failure recovery
 
 `make rollback` requires a previous **successful** active release, so it is not
 available immediately after first installation. It proceeds without a typed confirmation,
 verifies the previous binary's schema version equals the actual live schema,
-takes a fresh full snapshot, switches code and checks health. It never restores,
+takes a fresh catalog-only checkpoint, switches code and checks health. It never restores,
 resets or rewinds the database/media. A successful rollback swaps current and
 previous code references.
 
@@ -167,8 +172,11 @@ restart that release. Failed candidates/partial snapshots are retained.
 **If the schema advanced or recovery is uncertain, old-code restart is refused.**
 Verified Photos units are left stopped on incompatible-schema recovery. If
 ownership or unit identity changed outside the operation, inspect actual status
-rather than assuming the helper could safely stop that unit. Forward-fix or independently restore a matching snapshot
-to **new empty destinations** under operator review. Never point an old binary
+rather than assuming the helper could safely stop that unit. Forward-fix or perform
+deliberate recovery into **new empty destinations** under operator review. A native
+catalog dump needs compatible PostgreSQL/extensions and still-existing original
+paths; it must not be fed to the full-media restore command or blindly restored
+over a live database. Never point an old binary
 at the newer database to get around this guard.
 
 After a crash/interruption:
@@ -191,14 +199,17 @@ retained release/snapshot directories remain available for explicit reviewed
 maintenance. Only the single owned build-staging package is replaced automatically.
 Deployed releases, snapshots and media are never automatically purged. Cargo's
 reusable cache can still grow with dependencies/toolchains; this is not a
-fixed disk-space quota. Disk capacity for builds and full snapshots must still
+fixed disk-space quota. Disk capacity for builds and catalog checkpoints must still
 be monitored.
 
 Local fixture/mocked tests do not prove Ubuntu end-to-end update/rollback or
 independent restore. First exercise these commands on the copied-library
 deployment and confirm existing apps remain healthy.
 
-The runtime environment/profile must still match the reviewed bootstrap layout.
-Changing ingestion roots, storage paths or optional inference environment keys
-requires separate configuration review; these Make targets do not widen source
-approval or filesystem permissions to make an update pass.
+The runtime environment/profile must match the reviewed bootstrap layout plus
+explicit source-root approvals. Use [source-root approval](source-roots.md) for
+`make source-preview ROOT=/path ACCESS=read-write`, `source-add`, and
+`source-recover [FINISH=1]`. These preserve existing roots and update the Photos
+service/maintenance profiles together; ordinary `make update` never widens
+source approval to make a check pass. Other storage paths and optional inference
+environment changes still require separate review.

@@ -42,6 +42,10 @@ exFAT lacks the same permissions and crash-durability properties as ext4. File/d
 
 The web **New library → Library settings** workflow is separate from the legacy offline import CLI below. Approve server roots with `PHOTOS_INGEST_ROOTS=/mnt/Media` or repeated `--ingest-root /path` flags. Only administrator owners may register a source or control ingestion. Default is no approved folders. The service account needs read access to index; it also needs directory write permission for explicitly requested Trash/Restore moves.
 
+On the managed server deployment, use the [source-root approval commands](source-roots.md)
+rather than editing the environment alone. They preserve existing roots, pin
+mount identity and keep service/backup/update permissions consistent.
+
 Configure source folders separate from managed originals/cache/state, then scan, review inventory, and explicitly start indexing. New source files stay at their existing paths; media workers write only catalog/cache data. Jobs are stored in PostgreSQL and survive browser closure/restart. Use Scan folder to rescan; no continuous watcher is installed.
 
 Each source records directory device/inode identity. Mount loss or directory
@@ -163,6 +167,12 @@ photos backup /independent/destination/snapshot-2026-12-09 --include-originals
 ```
 
 This uses a PostgreSQL `pg_dump` snapshot, a streaming portable catalog, a hash/size manifest, and verified original copies (`photos-postgres-v1`). Matching PostgreSQL client binaries must be on PATH or configured through `PHOTOS_PG_BIN`. The `COMPLETE` marker is written last. Without `--include-originals`, the result is metadata-only and **not a full backup**.
+
+Routine `make update`/`make rollback` instead take **catalog-only checkpoints**
+under `/var/lib/photos/deploy-snapshots/`: a native schema dump including recovery
+journals, plus checksum/completion receipts. They never copy media or previews,
+do not count as full-media backups, and do not change the explicit backup/restore
+commands below. See [make-workflow.md](make-workflow.md).
 
 Indexed libraries use `photos-postgres-v2`, adding complete tree inventories,
 source-local Trash, sidecars and source/move/ingestion catalog rows. New snapshots

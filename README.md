@@ -52,6 +52,11 @@ backup/restore acceptance is still required. Indexing is not an independent back
 
 ## Development and tests
 
+For real indexed folders on an installed server, use the supported
+[source-root approval workflow](docs/source-roots.md), not manual environment
+edits. It preserves the demo root and applies matching service/maintenance
+permissions without registering or indexing media automatically.
+
 Library owners can transfer photos or delete a library through Library settings.
 Managed Trash is now automatically purged after 30 days; indexed Trash requires
 explicit emptying. Review [library deletion and rollout](docs/library-deletion.md)

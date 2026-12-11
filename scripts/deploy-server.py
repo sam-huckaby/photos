@@ -176,14 +176,23 @@ def save(state):
     sync_directory(STATE.parent)
 
 
-def service_text():
-    properties = "\n".join(PROPERTIES)
+def service_text(roots=None):
+    roots = source_roots() if roots is None else validate_source_roots(roots)
+    properties = "\n".join(runtime_properties(roots))
+    mounts = " ".join([str(STORAGE), *[entry["path"] for entry in roots]])
+    guard = ""
+    if roots:
+        # The + applies ONLY to this root-owned, check-only guard: it must see
+        # host mounts/devices rather than systemd's per-path bind namespace.
+        # The application still receives every unprivileged hardening property.
+        guard = f"ExecStartPre=+/usr/bin/python3 -B -I {PREFIX}/source-roots-guard.py --spec {source_guard().encode(roots)} --pending {STORAGE}/source-roots.pending\n"
+        guard += f"ExecStartPre=/usr/bin/python3 -B -I {PREFIX}/source-roots-guard.py --spec {source_guard().encode(roots)} --access-only --pending {STORAGE}/source-roots.pending\n"
     return f"""# Photos deployment v1.
 [Unit]
 Description=Photos
 After=postgresql@18-photos.service
 Requires=postgresql@18-photos.service
-RequiresMountsFor={STORAGE}
+RequiresMountsFor={mounts}
 
 [Service]
 Type=simple
@@ -191,7 +200,7 @@ WorkingDirectory={PREFIX}/current
 EnvironmentFile={ENV}
 EnvironmentFile=-{BOOTSTRAP}
 Environment=PATH={PREFIX}/current/deploy/media-sandbox:/usr/bin:/bin
-ExecStart={PREFIX}/current/bin/photos --require-marker serve --bind 127.0.0.1:{APP_PORT} --web {PREFIX}/current/web/dist
+{guard}ExecStart={PREFIX}/current/bin/photos --require-marker serve --bind 127.0.0.1:{APP_PORT} --web {PREFIX}/current/web/dist
 {properties}
 Restart=on-failure
 RestartSec=5
@@ -383,10 +392,95 @@ def tls_prerequisites(expected_access=None):
     return fingerprint
 
 
-def environment():
-    private_file(ENV)
+def source_guard():
+    spec = importlib.util.spec_from_file_location("photos_source_guard", Path(__file__).with_name("source-roots-guard.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def source_protected_paths():
+    return [STORAGE, PREFIX, Path("/opt"), Path("/etc"), Path("/usr"), Path("/bin"), Path("/sbin"),
+            Path("/proc"), Path("/sys"), Path("/dev"), Path("/run"), Path("/boot"),
+            Path("/var/lib"), Path("/var/log"), Path("/var/cache"), Path("/var/spool"), Path("/var/backups")]
+
+
+def validate_source_roots(roots):
+    try:
+        source_guard().validate(roots)
+    except (RuntimeError, ValueError, TypeError) as error:
+        raise Refused(str(error)) from error
+    protected = source_protected_paths()
+    for root in roots:
+        path = Path(root["path"])
+        require(all(not path.is_relative_to(p) and not p.is_relative_to(path) for p in protected),
+                "Additional roots must not overlap application/database/system storage")
+    return roots
+
+
+def source_roots():
+    pending = STORAGE / "source-roots.pending"
+    require(not pending.exists() and not pending.is_symlink(),
+            "Source configuration flag is pending; inspect make status and use make source-recover")
+    journal = STORAGE / "source-roots-operation.json"
+    if journal.exists() or journal.is_symlink():
+        private_file(journal)
+        operation = json.loads(journal.read_text())
+        require(isinstance(operation, dict) and operation.get("format") == "photos-source-operation-v1"
+                and operation.get("phase") in ("complete", "recovered"),
+                "Source configuration is pending; run make source-recover before other maintenance")
+    path = STORAGE / "source-roots.json"
+    if not path.exists():
+        require(not path.is_symlink(), "Source receipt cannot be a symlink")
+        return []
+    safe_directory(PREFIX)
+    private_file(path)
+    config = json.loads(path.read_text())
+    private_file(STORAGE / "setup-state.json")
+    setup = json.loads((STORAGE / "setup-state.json").read_text())
+    require(isinstance(config, dict) and config.get("format") == "photos-source-roots-v1" and config.get("setup_id") == setup["id"],
+            "Source receipt belongs to a different deployment")
+    guard = PREFIX / "source-roots-guard.py"
+    require(guard.is_file() and not guard.is_symlink() and guard.stat().st_uid == 0
+            and not guard.stat().st_mode & 0o022 and digest(guard) == config.get("guard_sha256"),
+            "Installed Photos mount guard differs")
+    return validate_source_roots(config["roots"])
+
+
+def runtime_properties(roots=None):
+    roots = source_roots() if roots is None else validate_source_roots(roots)
+    properties = list(PROPERTIES)
+    if roots:
+        rw = [entry["path"] for entry in roots if entry["access"] == "read-write"]
+        properties = [value + (" " + " ".join(rw) if rw else "") if value.startswith("ReadWritePaths=") else value
+                      for value in properties]
+        ro = [entry["path"] for entry in roots if entry["access"] == "read-only"]
+        if ro:
+            properties = [value + " " + " ".join(ro) if value.startswith("ReadOnlyPaths=") else value for value in properties]
+    return properties
+
+
+def verify_source_mounts():
+    for entry in source_roots():
+        # Root-side identity check before maintenance; runtime access checks run
+        # as photos in the service's ExecStartPre or explicit approval probe.
+        path = Path(entry["path"])
+        require(path.is_dir() and path.resolve() == path, "Approved source root is missing or symlinked")
+        require(source_guard().mount_info(path) == {k: entry[k] for k in ("mount", "fstype", "uuid")},
+                "Approved source mount target/type/UUID changed; fallback filesystem refused")
+
+
+def maintenance_properties():
+    roots = source_roots()
+    properties = runtime_properties(roots)
+    if roots:
+        properties.append("RequiresMountsFor=" + " ".join(entry["path"] for entry in roots))
+    return properties
+
+
+def validate_environment(text, roots):
     values = {}
-    for line in ENV.read_text().splitlines():
+    for line in text.splitlines():
         if not line or line.startswith("#"):
             continue
         key, value = line.split("=", 1)
@@ -396,7 +490,8 @@ def environment():
         "PHOTOS_DATABASE_SCHEMA": "photos", "PHOTOS_PG_BIN": "/usr/lib/postgresql/18/bin",
         "PHOTOS_DATA": str(STORAGE / "state"), "PHOTOS_CACHE": str(STORAGE / "cache"),
         "PHOTOS_ORIGINALS": str(STORAGE / "originals"),
-        "PHOTOS_INGEST_ROOTS": str(STORAGE / "demo-media"), "PHOTOS_REQUIRE_MARKER": "true",
+        "PHOTOS_INGEST_ROOTS": ":".join([str(STORAGE / "demo-media"), *[entry["path"] for entry in roots]]),
+        "PHOTOS_REQUIRE_MARKER": "true",
     }
     require(all(values.get(k) == v for k, v in expected.items()), "Photos paths/schema changed; review manually")
     require(set(values) == set(expected) | {"PHOTOS_DATABASE_URL", "PHOTOS_RESERVE_BYTES", "PHOTOS_CACHE_LIMIT_BYTES"},
@@ -408,8 +503,13 @@ def environment():
     return values
 
 
-def database_query(statement):
-    values = environment()
+def environment():
+    private_file(ENV)
+    return validate_environment(ENV.read_text(), source_roots())
+
+
+def database_query(statement, *, values=None):
+    values = environment() if values is None else values
     url = urllib.parse.urlsplit(values["PHOTOS_DATABASE_URL"])
     return run(["/usr/lib/postgresql/18/bin/psql", "-X", "-w", "-A", "-t",
                 "-v", "ON_ERROR_STOP=1", "-c", statement],
@@ -435,6 +535,7 @@ def prerequisites(*, runtime=True):
         # unhealthy. Service/site ownership is still checked by control().
         return setup, user
     environment()
+    verify_source_mounts()
     for name in ("state", "cache", "originals", "demo-media"):
         path = STORAGE / name
         require(path.is_dir() and path.resolve() == path and path.stat().st_uid == user.pw_uid
@@ -552,9 +653,10 @@ def immutable_release(directory):
 
 
 def transient(directory, command, *, timeout=180):
+    verify_source_mounts()
     argv = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
             "--unit=photos-task-" + secrets.token_hex(6)]
-    for prop in [*PROPERTIES, f"WorkingDirectory={directory}", f"EnvironmentFile={ENV}",
+    for prop in [*maintenance_properties(), f"WorkingDirectory={directory}", f"EnvironmentFile={ENV}",
                  f"Environment=PATH={directory}/deploy/media-sandbox:/usr/bin:/bin"]:
         argv += ["--property=" + prop]
     return run([*argv, "--", *command], timeout=timeout)

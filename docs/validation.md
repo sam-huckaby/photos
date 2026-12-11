@@ -2,6 +2,51 @@
 
 This is a **local macOS development validation**, not a production certification.
 
+## Catalog-only update safeguard — December 11, 2026
+
+- `make update` and same-schema rollback now checkpoint only PostgreSQL before
+  activation/migrations. No media/source/Trash/cache tree is traversed or copied.
+  Explicit full backups and ingestion are unchanged. Checkpoints do not count
+  as full-media backup receipts; existing snapshots are retained.
+- `PHOTOS_NATIVE_CHECKPOINT_TEST=1 make test-tools`: **134 tests passed**, including
+  real local PostgreSQL dump/restore acceptance with the actual migrations and a
+  pending source-operation journal. The test used two disposable databases and
+  deliberately unavailable media; neither database was retained.
+- Tests cover storage reserves, failed dump/archive validation, live process
+  locks, existing destination preservation, corrupt/stale/incomplete checkpoints,
+  first update using the candidate Python helper before any application binary,
+  legacy full-snapshot validation, migration guards and interrupted recovery.
+- Ubuntu systemd execution remains operator acceptance, not locally proven.
+  No deployment, publication, real-media registration or source activation ran.
+
+## Operational source-root configuration — December 11, 2026
+
+- Added explicit `make source-preview`, `source-add` and `source-recover` commands.
+  Approvals extend the demo allowlist, bind mount type/target/UUID, and update only
+  Photos' service/environment/guard and protected receipts. Backup/update
+  maintenance tasks inherit the same source read/write policy.
+- **123 Python tooling tests**, **64 PostgreSQL system integration tests**,
+  **6 Rust unit tests**, **1 web unit test**, and **18 Chrome E2E tests** passed.
+  Rust formatting/strict Clippy, web build and release build passed. Existing
+  non-fatal SQLite fixture, web bundle-size and local LLVM stripping warnings
+  remain. Optional actual CLIP tests were skipped and private media acceptance
+  was not rerun.
+- New fixtures cover multiple roots, scan-only approval/write upgrade, missing
+  or changed mounts, symlinks/overlap/identity aliases, preservation of credentials
+  and originals, exact Photos-only unit targeting, interrupted installation,
+  preservation of outside edits, guarded rollback versus forward completion
+  when new sources have been registered, and restrictive/permissive umasks.
+- The standalone probe exercises real local file flush/byte checks and uses a
+  simulated Linux no-overwrite syscall in local tests. Systemd, host UUID checks
+  and private-device/bind-namespace behavior are mocked—not claimed as Ubuntu or
+  real exFAT evidence. The operator must run the full-profile probe and copied-
+  sample Trash/Restore acceptance on Ubuntu before relying on real-source writes.
+- No server approval, deployment, real-folder registration/indexing, mount/ACL/
+  ownership change, package install or unrelated application restart occurred.
+  See [source-roots.md](source-roots.md) for activation and recovery. Full
+  explicit full-media backups copy registered trees; routine updates now use
+  catalog-only checkpoints (see the Make workflow).
+
 ## Library lifecycle and automatic managed Trash — December 11, 2026
 
 - Implemented owner-only transfer/delete, durable library states and operation-

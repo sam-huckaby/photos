@@ -361,6 +361,8 @@ class ServerLifecycleTests(unittest.TestCase):
             old, new = "photos-" + "a" * 20, "photos-" + "b" * 20
             old_dir = prefix / "releases" / old
             old_dir.mkdir()
+            (old_dir / "scripts").mkdir()
+            (old_dir / "scripts/release.py").write_text("# legacy release helper\n")
             (prefix / "current").symlink_to(old_dir)
             source = root / "build"
             (source / "scripts").mkdir(parents=True)
@@ -384,6 +386,8 @@ class ServerLifecycleTests(unittest.TestCase):
             def stage(directory, target):
                 destination = prefix / "releases" / new
                 destination.mkdir()
+                (destination / "scripts").mkdir()
+                shutil.copyfile(Path(__file__).with_name("release.py"), destination / "scripts/release.py")
                 return destination
 
             def command(argv, **kwargs):
@@ -406,9 +410,10 @@ class ServerLifecycleTests(unittest.TestCase):
                     model["active"] = True
                     return ""
                 if argv[0] == "systemd-run":
-                    if "backup" in argv:
-                        self.assertIn(str(prefix / "releases" / current() / "bin/photos"), [str(x) for x in argv])
-                        snapshot = Path(argv[argv.index("backup") + 1])
+                    if "catalog-checkpoint" in argv:
+                        self.assertNotIn("--include-originals", argv)
+                        self.assertFalse(any(str(x).endswith("/bin/photos") for x in argv))
+                        snapshot = Path(argv[argv.index("catalog-checkpoint") + 1])
                         snapshot.mkdir()
                         (snapshot / "schema").write_text(str(model["schema"]))
                         if model["failure"] == "backup":
@@ -460,12 +465,14 @@ class ServerLifecycleTests(unittest.TestCase):
             state = manager.lifecycle()
             manager.transition(fixture.args, fixture.setup, fixture.user, state)
             events = fixture.model["events"]
-            backup = next(i for i, cmd in enumerate(events) if cmd[0] == "systemd-run" and "backup" in cmd)
+            backup = next(i for i, cmd in enumerate(events) if cmd[0] == "systemd-run" and "catalog-checkpoint" in cmd)
             activate = next(i for i, cmd in enumerate(events) if "activate" in cmd)
             doctor = next(i for i, cmd in enumerate(events) if cmd[0] == "systemd-run" and "doctor" in cmd)
             self.assertLess(backup, activate)
             self.assertLess(activate, doctor)
-            self.assertIn(str(fixture.prefix / "releases" / fixture.old / "bin/photos"), [str(x) for x in events[backup]])
+            self.assertIn(str(fixture.prefix / "releases" / fixture.new / "scripts/release.py"), [str(x) for x in events[backup]])
+            self.assertIn(fixture.old, events[backup])
+            self.assertFalse(any("--include-originals" in cmd or "backup" in cmd for cmd in events))
             self.assertEqual(fixture.current(), fixture.new)
             self.assertEqual(state["operation"]["phase"], "complete")
             self.assertEqual((fixture.prefix / "previous").resolve().name, fixture.old)
@@ -535,6 +542,10 @@ class ServerLifecycleTests(unittest.TestCase):
             self.assertEqual(fixture.current(), fixture.old)
             self.assertEqual(state["previous"], fixture.new)
             self.assertNotEqual(state["last_snapshot"], first_snapshot)
+            # Toggle back from legacy code: its CLI has no checkpoint command.
+            manager.transition(fixture.args, fixture.setup, fixture.user, state)
+            self.assertEqual(fixture.current(), fixture.new)
+            self.assertEqual(state["previous"], fixture.old)
 
     def test_pending_operation_blocks_new_update(self):
         with self.fixture() as fixture:

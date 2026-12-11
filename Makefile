@@ -4,8 +4,11 @@
 export MESSAGE
 export CARGO_BUILD_JOBS
 export PHOTOS_BACKUP_TIMEOUT
+export ROOT
+export ACCESS
+export FINISH
 
-.PHONY: help build test-tools test-integration publish deploy-preview update status logs rollback recover clean-build-worktrees
+.PHONY: help build test-tools test-integration publish deploy-preview update status logs rollback recover clean-build-worktrees source-preview source-add source-recover
 
 help:
 	@printf '%s\n' \
@@ -19,7 +22,10 @@ help:
 	  'make logs                          On server: recent Photos service logs' \
 	  'make rollback                      On server: snapshot and schema-compatible code rollback' \
 	  'make recover                       On server: inspect/recover an interrupted deployment' \
-	  'make clean-build-worktrees         Remove verified build worktrees left by the old updater'
+	  'make clean-build-worktrees         Remove verified build worktrees left by the old updater' \
+	  'make source-preview ROOT=/path ACCESS=read-write  Inspect source approval without changes' \
+	  'make source-add ROOT=/path ACCESS=read-write      Approve a root; probe and restart only Photos' \
+	  'make source-recover [FINISH=1]      Recover an interrupted source configuration'
 
 build:
 	@bash scripts/build.sh
@@ -36,5 +42,5 @@ publish:
 clean-build-worktrees:
 	@python3 -B scripts/clean-build-worktrees.py
 
-deploy-preview update status logs rollback recover:
+deploy-preview update status logs rollback recover source-preview source-add source-recover:
 	@bash scripts/manage.sh $@

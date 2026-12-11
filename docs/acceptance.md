@@ -15,6 +15,10 @@ This file distinguishes implementation from proof. Passing unit tests is not pro
 - Asset list/random APIs omit archived assets by default, including album-scoped tokens. `include_archived=true` opts in; `archived=true` selects archived-only. Web Albums, Favorites, and Trash explicitly opt in to retain their organization workflows.
 - Trash explains separate policies: managed uploads use 30 days; indexed resources move to source-local trash until manually emptied. It defaults to deletion-date grouping, with a capture-date toggle. Ordering, date filters, buckets, and the scrubber follow the selected basis. Authorized users with restore permission can view retained thumbnails/still previews before restoring; read-only integrations, original downloads, and video playback remain blocked for trashed assets.
 - UI library creation, owner-managed joint-library membership, allowlisted administrator/owner source configuration, recursive read-only scan/review/index jobs with pause/resume/retry, persistent progress across browser closure/server recovery, and explicit rescanning.
+- Managed server source-root approval with persistent mount UUID/type/target,
+  matching service/maintenance permissions, disposable filesystem probing and
+  journaled configuration recovery. Real Ubuntu/exFAT acceptance is separate;
+  see [source-roots.md](source-roots.md).
 - Owner-only library transfer/deletion, durable Deleting/Transferring states,
   operation-scoped cancellation, explicit indexed Trash emptying, and bounded
   automatic managed-Trash deletion after 30 days. See [library-deletion.md](library-deletion.md).
