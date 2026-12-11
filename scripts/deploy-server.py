@@ -28,6 +28,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
+sys.dont_write_bytecode = True
 PREFIX = Path("/opt/photos")
 STORAGE = Path("/var/lib/photos")
 ENV = Path("/etc/photos.env")
@@ -718,7 +719,7 @@ def install(args, setup, user):
     if not snapshot.exists():
         transient(staged, [staged / "bin/photos", "backup", snapshot, "--include-originals"], timeout=600)
     # Existing snapshot validity is enforced by the existing guarded activator.
-    run(["/usr/bin/python3", "-I", staged / "scripts/release.py", "activate", info["id"],
+    run(["/usr/bin/python3", "-B", "-I", staged / "scripts/release.py", "activate", info["id"],
          "--prefix", PREFIX, "--state", STORAGE / "state", "--backup", snapshot, "--execute"],
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", **values})
     for path, text in ((UNIT, service_text()), (SITE, site_text(listeners))):

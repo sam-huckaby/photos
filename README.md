@@ -6,7 +6,7 @@ A private family photo library: Rust server, web gallery, native iPhone and Andr
 
 ## Run the local demo
 
-Prerequisites: stable Rust, Node 22+, npm, Python 3.10+, FFmpeg/ffprobe 8+ (including HEIF tile-grid support).
+Prerequisites: Rust (Linux releases pin 1.100.1), Node 22.12+ within 22.x or Node 24+, npm, Python 3.11+, FFmpeg/ffprobe 8+ (including HEIF tile-grid support).
 
 ```sh
 python3 scripts/prototype.py --serve --port 8090
@@ -36,7 +36,9 @@ An administrator who owns the library can add folders only beneath server-approv
 
 For indexed assets, an explicit Trash action moves the resource set into `<source>/.photos-trash/<library-id>/<asset-id>/` with same-filesystem, no-overwrite renames and a durable recovery journal. Restore uses the original paths and refuses collisions. Indexed trash is **not automatically deleted after 30 days**; manually emptying its files makes them unrestorable. Managed uploads retain their separate thirty-day policy.
 
-**Backup limitation:** the portable CLI backup currently refuses libraries with configured external sources rather than silently omitting their files or recovery records. Until indexed-source backup/restore is implemented, independently back up PostgreSQL and the entire source trees, including `.photos-trash`. Indexing is not an independent backup.
+Full CLI snapshots include configured source trees, sidecars and `.photos-trash`.
+Stop Photos and external source writers for a coherent snapshot; independent
+backup/restore acceptance is still required. Indexing is not an independent backup.
 
 | Path | Purpose |
 |---|---|
@@ -49,6 +51,24 @@ For indexed assets, an explicit Trash action moves the resource set into `<sourc
 | `docs/` | API contract, operations, security, acceptance and limitations |
 
 ## Development and tests
+
+Run `make` for the familiar build/publish/server-management commands:
+
+```sh
+make build
+make test-tools
+make publish MESSAGE="Describe the reviewed change"
+# On the installed server, as your normal user:
+make deploy-preview
+make update
+make status
+make logs
+make rollback
+```
+
+See [the Make workflow](docs/make-workflow.md) for the stopped-writer requirement,
+full pre-migration snapshot, schema-aware recovery, and safe temporary-worktree
+cleanup. No server deployment or publication occurs merely by running `make`.
 
 ```sh
 python3 scripts/check.py

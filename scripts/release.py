@@ -23,9 +23,11 @@ import urllib.parse
 
 ROOT=Path(__file__).resolve().parents[1]
 PREFIXES=["server/src/","server/pg_migrations/","web/dist/"]
-EXACT={"Cargo.toml","Cargo.lock","server/Cargo.toml","README.md","bin/photos",
+EXACT={"Cargo.toml","Cargo.lock","server/Cargo.toml","README.md","Makefile","bin/photos",
         "scripts/release.py","scripts/build-linux.sh","scripts/health_check.py",
         "scripts/deploy-server.py","docs/server-deployment.md",
+        "scripts/manage-server.py","scripts/manage.sh","scripts/worktree-update.py",
+        "scripts/build.sh","scripts/publish.py","docs/make-workflow.md",
         "scripts/migrate-pilot-layout.py","scripts/server-install.py",
         "docs/server-layout-transition.md","docs/server-setup.md",
        "scripts/media_sandbox.py","scripts/visual_sandbox.py","scripts/visual-worker.py","scripts/visual-worker-requirements.txt",

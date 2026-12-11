@@ -4,6 +4,10 @@ Target: **your passed-in hostname**. Preparation does not connect to or deploy
 anything on the server. The database/demo bootstrap must already be complete.
 The script is a **server-side** tool, not another Mac SSH launcher.
 
+After completing initial deployment, use the [Make workflow](make-workflow.md)
+for routine `make update`, `status`, `logs`, `rollback` and `recover`.
+The first-install helper below is not reused as an upgrade command.
+
 All infrastructure uses permanent `photos` names from the start. Only the
 sample source/library is called `demo`. There is no later promotion/rename step.
 If you already completed the historical bootstrap under old names, run the
