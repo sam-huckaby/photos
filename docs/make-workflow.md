@@ -52,6 +52,11 @@ not a diff against freshly fetched upstream code: remote tracking may be stale.
 It needs sudo to inspect protected deployment state and credentials without
 printing the credentials.
 
+It also reports managed Trash already 30 days old, before any migration. Review
+that count before deploying automatic retention; see
+[library deletion](library-deletion.md). Existing eligible managed Trash will
+be permanently cleaned when the updated server starts.
+
 `status` shows actual/recorded release IDs, the last operation phase, the
 Photos unit status and loopback readiness. `logs` prints the last 100 Photos
 journal entries. Review logs before sharing; media paths and diagnostics may be

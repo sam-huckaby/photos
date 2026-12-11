@@ -320,6 +320,16 @@ class MakeWorkflowTests(unittest.TestCase):
 
 
 class ServerLifecycleTests(unittest.TestCase):
+    def test_retention_preview_reads_only_old_schema_columns_and_never_mutates(self):
+        with patch.object(manager.deploy, "database_query", return_value="7") as query:
+            self.assertEqual(manager.eligible_managed_trash(), 7)
+        sql = query.call_args.args[0]
+        self.assertIn("a.source_id IS NULL", sql)
+        self.assertIn("r.status='verified'", sql)
+        self.assertNotIn("purged_at", sql)  # Works before migration 6.
+        self.assertNotIn("DELETE", sql)
+        self.assertNotIn("UPDATE", sql)
+
     def test_post_start_https_retries_are_bounded_and_keep_normal_validation(self):
         receipt = {"proxy_enabled": True, "nginx_listeners": ["80", "443"]}
         with patch.object(manager.deploy, "wait_ready") as ready, \

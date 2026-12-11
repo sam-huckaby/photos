@@ -120,6 +120,14 @@ def db_version():
     require(value.isdigit() and int(value) > 0, "Cannot determine initialized application schema")
     return int(value)  # Include failed/newer entries: conservative rollback refusal.
 
+def eligible_managed_trash():
+    value = deploy.database_query(
+        "SELECT count(*) FROM photos.assets a WHERE a.source_id IS NULL "
+        f"AND a.deleted_at<={int(time.time()) - 30 * 86400} "
+        "AND EXISTS(SELECT 1 FROM photos.resources r WHERE r.asset_id=a.id AND r.status='verified');")
+    require(value.isdigit(), "Cannot preview managed Trash retention")
+    return int(value)
+
 
 def snapshots(user):
     directory = deploy.STORAGE / "deploy-snapshots"
@@ -288,6 +296,8 @@ def transition(args, setup, user, state):
         target = previous
         candidate = verify_release(target)
         require(candidate["schema_version"] == version, "Code rollback refused: previous binary and live schema differ; restore matching data into EMPTY destinations or forward-fix")
+    if candidate["schema_version"] >= 6:
+        print(f"Automatic managed Trash cleanup is enabled by this release: {eligible_managed_trash()} existing assets eligible at 30 days. Indexed Trash remains manual-only.")
     token = secrets.token_hex(8)
     operation = {"id": token, "kind": args.action, "from": old_info["id"], "to": target,
                  "schema_before": version, "snapshot": str(parent / f"{args.action}-{token}"),
@@ -380,6 +390,7 @@ def main():
     if args.action == "preview" or not args.execute:
         receipt, info, version, _ = preflight(setup, state)
         print(f"Read-only preflight: {receipt['release']}; schema {version}.")
+        print(f"Managed Trash with verified resources already 30 days old: {eligible_managed_trash()}. Releases with automatic retention will permanently clean these after startup; backups/snapshots are not purged.")
         print("Update: checkout build -> stop only Photos -> OLD-binary full snapshot -> activate -> migrate -> start/readiness.")
         print("No git pull/build, service changes, snapshot or migration performed by this preview. Snapshots include entire registered sources and may be large.")
         return 0

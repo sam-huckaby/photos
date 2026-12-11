@@ -546,6 +546,136 @@
         }
       }
     },
+    "/api/v1/libraries/{id}/deletion": {
+      "post": {
+        "operationId": "crate_libraries_start",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; see docs/api.md for response shape"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Missing or expired token"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Not found or inaccessible"
+          },
+          "409": {
+            "description": "Pending uploads/file operations, nonactive library, or incompatible transfer destination"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryDeletion"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/libraries/{id}/deletion/cancel": {
+      "post": {
+        "operationId": "crate_libraries_cancel",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; see docs/api.md for response shape"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Missing or expired token"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Not found or inaccessible"
+          },
+          "409": {
+            "description": "Pending uploads/file operations, nonactive library, or incompatible transfer destination"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/libraries/{id}/trash/empty-indexed": {
+      "post": {
+        "operationId": "crate_libraries_empty_indexed",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; see docs/api.md for response shape"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Missing or expired token"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Not found or inaccessible"
+          },
+          "409": {
+            "description": "Pending uploads/file operations, nonactive library, or incompatible transfer destination"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/libraries/{id}/members": {
       "post": {
         "operationId": "crate_sources_add_member",
@@ -2684,6 +2814,29 @@
       }
     },
     "schemas": {
+      "LibraryDeletion": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "enum": [
+              "transfer",
+              "delete"
+            ]
+          },
+          "destination_id": {
+            "type": "string"
+          },
+          "new_library_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "description": "Owner account only. Transfer requires exactly one existing owned active destination or new_library_name; delete accepts neither."
+      },
       "VisualControl": {
         "type": "object",
         "required": [

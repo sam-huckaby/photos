@@ -173,11 +173,11 @@ pub async fn adopt(
     move_files: bool,
 ) -> anyhow::Result<Value> {
     app.check_originals().map_err(|e| anyhow::anyhow!(e.1))?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM libraries WHERE id=?")
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM libraries WHERE id=? AND state='active' AND NOT EXISTS(SELECT 1 FROM library_operations o WHERE o.destination_id=libraries.id AND o.state='transferring')")
         .bind(library)
         .fetch_one(&app.db)
         .await?;
-    anyhow::ensure!(exists == 1, "Unknown library");
+    anyhow::ensure!(exists == 1, "Library is unavailable or not active");
     let rows = sqlx::query("SELECT * FROM import_files WHERE import_id=? ORDER BY relative_path")
         .bind(import)
         .fetch_all(&app.db)

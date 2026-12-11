@@ -80,7 +80,9 @@ pub fn filtered(a: &Auth, f: &Filter, suffix: &str) -> db::Query {
     let key = page_key(f);
     let date = date_key(f);
     let sql=format!("SELECT a.*,{key} AS page_key,{date} AS timeline_key FROM assets a JOIN memberships m ON m.library_id=a.library_id WHERE m.user_id=?
-      AND a.current_version>0 AND a.file_state='ready' AND (?::text IS NULL OR a.library_id=?)
+       AND a.current_version>0 AND a.file_state='ready' AND a.purged_at IS NULL
+       AND EXISTS(SELECT 1 FROM libraries l WHERE l.id=a.library_id AND l.state<>'removed')
+       AND (?::text IS NULL OR a.library_id=?)
       AND (?::text IS NULL OR EXISTS(SELECT 1 FROM album_assets aa WHERE aa.asset_id=a.id AND aa.album_id=?))
       AND ((?::boolean AND a.deleted_at IS NOT NULL) OR (NOT ?::boolean AND a.deleted_at IS NULL))
       AND (?::text IS NULL OR a.media_type=ANY(string_to_array(?,',')))

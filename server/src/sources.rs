@@ -19,6 +19,7 @@ async fn owner(app: &App, a: &Auth, library: &str) -> Result<()> {
     if user.as_deref() != Some(a.user.as_str()) {
         return Err(Error::forbidden());
     }
+    crate::libraries::active(app, library).await?;
     Ok(())
 }
 async fn source_admin(app: &App, a: &Auth, library: &str) -> Result<()> {
@@ -121,6 +122,10 @@ pub async fn source_ready(app: &App, source: &str) -> anyhow::Result<PathBuf> {
         .bind(source)
         .fetch_one(&app.db)
         .await?;
+    anyhow::ensure!(
+        !row.get::<bool, _>("retired"),
+        "Source registration was retired after library removal"
+    );
     let path = PathBuf::from(row.get::<String, _>("path"));
     anyhow::ensure!(
         app.config
@@ -144,6 +149,10 @@ pub async fn rebind_identity(app: &App, source: &str, execute: bool) -> anyhow::
         .bind(source)
         .fetch_one(&app.db)
         .await?;
+    anyhow::ensure!(
+        !row.get::<bool, _>("retired"),
+        "Retired sources cannot be rebound"
+    );
     let path = PathBuf::from(row.get::<String, _>("path"));
     anyhow::ensure!(
         app.config
@@ -254,7 +263,7 @@ pub async fn add_source(
         }
     }
     let _guard = app.writes.lock().await;
-    for existing in db::query("SELECT path FROM library_sources")
+    for existing in db::query("SELECT path FROM library_sources WHERE NOT retired")
         .fetch_all(&app.db)
         .await?
     {
@@ -264,7 +273,7 @@ pub async fn add_source(
         }
     }
     let source = id();
-    db::query("INSERT INTO library_sources VALUES(?,?,?,?,?,?)")
+    db::query("INSERT INTO library_sources(id,library_id,path,device,inode,created_at) VALUES(?,?,?,?,?,?)")
         .bind(&source)
         .bind(library)
         .bind(path.to_string_lossy().as_ref())
@@ -336,7 +345,9 @@ pub async fn library(
     let ops=db::query("SELECT o.*,a.name FROM source_operations o JOIN assets a ON a.id=o.asset_id WHERE a.library_id=? AND o.state<>'done' ORDER BY o.created_at LIMIT 50").bind(&library).fetch_all(&app.db).await?;
     let is_owner = row.get::<Option<String>, _>("owner_id").as_deref() == Some(a.user.as_str());
     Ok(Json(
-        json!({"id":library,"name":row.get::<String,_>("name"),"owner":is_owner,"configure_sources":is_owner&&a.admin,
+        json!({"id":library,"name":row.get::<String,_>("name"),"state":row.get::<String,_>("state"),
+         "lifecycle":crate::libraries::detail(&app,&library).await?,
+         "owner":is_owner,"configure_sources":is_owner&&a.admin&&row.get::<String,_>("state")=="active",
         "approved_roots":if is_owner&&a.admin {app.config.ingest_roots.clone()}else{vec![]},
         "members":members.iter().map(|r|json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<String,_>("email"),"owner":r.get::<String,_>("id")==row.get::<Option<String>,_>("owner_id").unwrap_or_default()})).collect::<Vec<_>>(),
         "sources":sources,"ingests":runs.iter().map(run_json).collect::<Vec<_>>(),
@@ -561,6 +572,7 @@ pub async fn recover(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 pub async fn tick(app: &App) -> anyhow::Result<bool> {
+    let _lifecycle = app.lifecycle.read().await;
     let _guard = app.ingest_writes.lock().await;
     if let Some(op) = db::query(
         "SELECT id FROM source_operations WHERE state='pending' ORDER BY created_at LIMIT 1",
@@ -578,7 +590,7 @@ pub async fn tick(app: &App) -> anyhow::Result<bool> {
         }
         return Ok(true);
     }
-    let Some(run)=db::query("SELECT * FROM library_ingests WHERE state IN ('queued','running') ORDER BY created_at,id LIMIT 1").fetch_optional(&app.db).await? else{return Ok(false)};
+    let Some(run)=db::query("SELECT i.* FROM library_ingests i JOIN library_sources s ON s.id=i.source_id JOIN libraries l ON l.id=s.library_id WHERE l.state='active' AND i.state IN ('queued','running') ORDER BY i.created_at,i.id LIMIT 1").fetch_optional(&app.db).await? else{return Ok(false)};
     let rid: String = run.get("id");
     let source: String = run.get("source_id");
     let phase: String = run.get("phase");
@@ -776,6 +788,23 @@ pub async fn set_trash(app: &App, asset: &str, trash: bool) -> Result<()> {
         .bind(asset)
         .fetch_one(&app.db)
         .await?;
+    if row.get::<Option<i64>, _>("purged_at").is_some()
+        || row.get::<String, _>("file_state") == "purging"
+    {
+        return Err(Error::conflict(
+            "Permanent deletion has already started; originals cannot be restored",
+        ));
+    }
+    let purging: i64 =
+        db::query_scalar("SELECT count(*) FROM indexed_purge_requests WHERE asset_id=?")
+            .bind(asset)
+            .fetch_one(&app.db)
+            .await?;
+    if purging > 0 {
+        return Err(Error::conflict(
+            "Permanent indexed deletion is queued; restore is no longer available",
+        ));
+    }
     let source: Option<String> = row.get("source_id");
     if let Some(source) = source {
         let pending = db::query(

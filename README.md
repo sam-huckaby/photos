@@ -52,6 +52,11 @@ backup/restore acceptance is still required. Indexing is not an independent back
 
 ## Development and tests
 
+Library owners can transfer photos or delete a library through Library settings.
+Managed Trash is now automatically purged after 30 days; indexed Trash requires
+explicit emptying. Review [library deletion and rollout](docs/library-deletion.md)
+before deploying, especially existing Trash already eligible for cleanup.
+
 Run `make` for the familiar build/publish/server-management commands:
 
 ```sh

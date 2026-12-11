@@ -245,6 +245,7 @@ pub async fn control(
     Json(input): Json<Control>,
 ) -> Result<Json<Value>> {
     owner(&app, &a, &library).await?;
+    crate::libraries::active(&app, &library).await?;
     if !["enable", "disable", "pause", "resume", "index", "retry"].contains(&input.action.as_str())
     {
         return Err(Error::bad("Unknown visual indexing action"));
@@ -423,6 +424,7 @@ async fn backfill(app: &App, library: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 pub async fn tick(app: &App) -> anyhow::Result<bool> {
+    let _lifecycle = app.lifecycle.read().await;
     if app.config.visual.is_none()
         || app.visual.cooling_down()
         || fs2::available_space(&app.config.data)? < app.config.reserve_bytes

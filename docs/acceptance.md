@@ -15,6 +15,9 @@ This file distinguishes implementation from proof. Passing unit tests is not pro
 - Asset list/random APIs omit archived assets by default, including album-scoped tokens. `include_archived=true` opts in; `archived=true` selects archived-only. Web Albums, Favorites, and Trash explicitly opt in to retain their organization workflows.
 - Trash explains separate policies: managed uploads use 30 days; indexed resources move to source-local trash until manually emptied. It defaults to deletion-date grouping, with a capture-date toggle. Ordering, date filters, buckets, and the scrubber follow the selected basis. Authorized users with restore permission can view retained thumbnails/still previews before restoring; read-only integrations, original downloads, and video playback remain blocked for trashed assets.
 - UI library creation, owner-managed joint-library membership, allowlisted administrator/owner source configuration, recursive read-only scan/review/index jobs with pause/resume/retry, persistent progress across browser closure/server recovery, and explicit rescanning.
+- Owner-only library transfer/deletion, durable Deleting/Transferring states,
+  operation-scoped cancellation, explicit indexed Trash emptying, and bounded
+  automatic managed-Trash deletion after 30 days. See [library-deletion.md](library-deletion.md).
 - Indexed-file Trash/Restore uses same-filesystem no-overwrite moves and a durable resource-set journal, verifies SHA-256, preserves original paths, rejects collisions, excludes trash from scanning, and never automatically purges indexed originals.
 - Settings has General (storage, tokens/devices, family accounts) and Processing and Imports tabs, with General selected initially. Tabs support keyboard navigation and preserve form drafts when switching.
 - Independent spherical geographic filtering and clustering using Rust and ordinary PostgreSQL, without PostGIS. OpenStreetMap backgrounds are enabled by default and can be disabled in Settings → General → Map; the preference is stored per browser.
@@ -41,7 +44,9 @@ This file distinguishes implementation from proof. Passing unit tests is not pro
 - Expired credentials require re-enrollment; a polished renewal/reset/account-switch flow is not yet present.
 - Native library destination is selected at enrollment and kept fixed once a ledger exists.
 - No automatic phone deletion/free-space action.
-- Retention is manual CLI maintenance; no timer is silently installed.
+- Managed Trash retention runs automatically inside the server after 30 days;
+  indexed Trash and historical-rendition retention remain explicit maintenance.
+  No system-wide timer/service or backup-retention policy is installed.
 - Preview cache stops work at its budget rather than automatically evicting. Abandoned upload cleanup is not automated.
 - Backup destinations/schedules/off-site encryption are not configured. API independent-protection status stays false.
 - Indexed backups copy complete source trees including unknown sidecars, empty directories and source-local Trash, plus catalog/journals. They require stopped external writers and refuse symlinks, special files, missing/changed roots and unfinished moves. Restore requires explicit approved, empty, nonoverlapping new roots; filesystem permissions/ownership/xattrs and hardlink topology are not portable metadata. Real-device/filesystem restore acceptance remains outstanding.

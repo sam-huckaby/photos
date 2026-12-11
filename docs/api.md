@@ -17,6 +17,19 @@ Base: `/api/v1`. JSON except media and raw upload chunks. Authenticate with `Aut
 - `GET /me`, `GET /libraries`, `POST /libraries {name}`.
 - `GET /libraries/{id}` returns account-only library configuration: `owner`, `configure_sources`, members, sources/availability, indexing jobs, and pending file operations. Only an owner/admin sees approved server roots.
 - `PATCH /libraries/{id} {name}` renames an owned library. `POST /libraries/{id}/members {email}` adds an existing account as a contributor; `DELETE /libraries/{id}/members/{user}` removes one. The owner cannot be removed. Contributors have the library's browse/upload/organize/trash/restore rights, not membership or source administration. Membership is checked on each request, including media tickets.
+- `POST /libraries/{id}/deletion {mode:"transfer",destination_id}` or
+  `{mode:"transfer",new_library_name}` starts owner-only catalog transfer.
+  `{mode:"delete"}` starts durable Trash-based deletion. Returns an operation ID;
+  poll `GET /libraries/{id}` (`state`, `lifecycle.operation`, Trash counts,
+  pending count and cleanup errors). `GET /libraries` includes lifecycle state
+  and excludes removed libraries.
+- `POST /libraries/{id}/deletion/cancel` starts operation-scoped restoration;
+  previously trashed photos stay trashed and already-started permanent deletion
+  cannot be undone.
+- `POST /libraries/{id}/trash/empty-indexed` snapshots the currently trashed
+  indexed assets for permanent deletion. Owner account only; never automatic.
+  Managed Trash is automatically purged after 30 days. See
+  [library-deletion.md](library-deletion.md) for authorization, backoff and recovery.
 - `GET /users`, `POST /users {name,email,password}`: owner/admin account credentials only. New users get separate personal libraries. Administrators do not automatically gain access to others' photos.
 - `GET /tokens`: own active credentials, never their secrets.
 - `POST /tokens {name,library_id,album_id?,originals?}`: read-only integration token, expiring in one year. `originals` defaults false.

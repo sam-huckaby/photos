@@ -381,6 +381,7 @@ fn tile_grid_filter(metadata: &Value, scale: &str) -> anyhow::Result<Option<Stri
     Ok(Some(format!("{labels}xstack=inputs={}:layout={},crop={width}:{height}:{x}:{y}{orientation},{scale}[out]",tiles.len(),layout.join("|"))))
 }
 pub async fn process(app: &App, asset: &str, version: i64) -> anyhow::Result<()> {
+    processing_allowed(app, asset).await?;
     crate::sources::guard_asset(app, asset).await?;
     app.check_originals().map_err(|e| anyhow::anyhow!(e.1))?;
     let rows=sqlx::query("SELECT * FROM resources WHERE asset_id=? AND version=? AND status='verified' ORDER BY CASE role WHEN 'still' THEN 0 WHEN 'video' THEN 1 ELSE 2 END")
@@ -461,9 +462,10 @@ pub async fn worker(app: App) {
         .await;
     loop {
         let result = async {
+            let _lifecycle = app.lifecycle.read().await;
             crate::exports::cleanup(&app).await?;
             let row = sqlx::query(
-                "SELECT * FROM jobs WHERE status='pending' ORDER BY updated_at LIMIT 1",
+                "SELECT j.* FROM jobs j JOIN assets a ON a.id=j.asset_id JOIN libraries l ON l.id=a.library_id WHERE j.status='pending' AND l.state='active' AND a.deleted_at IS NULL AND a.purged_at IS NULL ORDER BY j.updated_at LIMIT 1",
             )
             .fetch_optional(&app.db)
             .await?;
@@ -488,6 +490,7 @@ pub async fn worker(app: App) {
                     .execute(&app.db)
                     .await?;
             } else {
+                drop(_lifecycle);
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             Ok::<_, anyhow::Error>(())
@@ -500,6 +503,7 @@ pub async fn worker(app: App) {
     }
 }
 pub async fn transcode(app: &App, asset: &str) -> anyhow::Result<()> {
+    processing_allowed(app, asset).await?;
     app.check_originals().map_err(|e| anyhow::anyhow!(e.1))?;
     let row=sqlx::query("SELECT r.* FROM resources r JOIN assets a ON a.id=r.asset_id AND a.current_version=r.version WHERE a.id=? AND r.role IN ('motion','video') AND r.status='verified' LIMIT 1").bind(asset).fetch_one(&app.db).await?;
     let size: i64 = row.get("size");
@@ -597,54 +601,278 @@ pub async fn transcode(app: &App, asset: &str) -> anyhow::Result<()> {
         .await?;
     Ok(())
 }
+async fn processing_allowed(app: &App, asset: &str) -> anyhow::Result<()> {
+    let allowed:i64=sqlx::query_scalar("SELECT count(*) FROM assets a JOIN libraries l ON l.id=a.library_id WHERE a.id=? AND l.state='active' AND a.deleted_at IS NULL AND a.purged_at IS NULL AND a.file_state='ready'")
+        .bind(asset).fetch_one(&app.db).await?;
+    anyhow::ensure!(allowed == 1, "Processing is paused for this asset/library");
+    Ok(())
+}
+
 pub async fn retention(app: &App) -> anyhow::Result<Value> {
-    app.check_originals().map_err(|e| anyhow::anyhow!(e.1))?;
-    let _guard = app.writes.lock().await;
-    let cutoff = now() - 30 * 86400;
-    let rows=sqlx::query("SELECT r.* FROM resources r JOIN assets a ON a.id=r.asset_id JOIN renditions v ON v.asset_id=r.asset_id AND v.version=r.version WHERE a.source_id IS NULL AND r.status='verified' AND (a.deleted_at<? OR v.superseded_at<?)")
-        .bind(cutoff).bind(cutoff).fetch_all(&app.db).await?;
-    let mut count = 0;
-    for r in rows {
-        if let Some(path) = r.get::<Option<String>, _>("path") {
-            let others: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM resources WHERE path=? AND status='verified' AND id<>?",
-            )
-            .bind(&path)
-            .bind(r.get::<String, _>("id"))
+    let _gate = app.lifecycle.write().await;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE status='expired'")
+        .fetch_one(&app.db)
+        .await?;
+    retention_batch_locked(app, 256, true)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE status='expired'")
+        .fetch_one(&app.db)
+        .await?;
+    Ok(json!({"status":"bounded_batch_complete","expired_resources":after-before,"run_id":id()}))
+}
+
+async fn safe_unlink(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    hash: Option<&str>,
+) -> anyhow::Result<()> {
+    let root = root.canonicalize()?;
+    anyhow::ensure!(
+        path.starts_with(&root) && path != root,
+        "Deletion path escapes approved storage"
+    );
+    // Check parents even if a crash already removed the leaf. Never follow a substituted symlink.
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing parent"))?;
+    anyhow::ensure!(
+        parent.canonicalize()? == parent,
+        "Deletion parent changed or is symlinked"
+    );
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => {
+            anyhow::ensure!(
+                meta.is_file() && !meta.file_type().is_symlink() && path.canonicalize()? == path,
+                "Deletion target is not a canonical regular file"
+            );
+            if let Some(hash) = hash {
+                anyhow::ensure!(
+                    crate::storage::sha256(path).await? == hash,
+                    "Deletion target bytes changed; preserved"
+                );
+            }
+            tokio::fs::remove_file(path).await?;
+            crate::storage::sync_parent(path).await?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+async fn purge_version(
+    app: &App,
+    asset: &str,
+    version: i64,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
+    app.capacity(&app.config.data, 16384)
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    let resources = sqlx::query(
+        "SELECT * FROM resources WHERE asset_id=? AND version=? AND status<>'expired' ORDER BY id",
+    )
+    .bind(asset)
+    .bind(version)
+    .fetch_all(&app.db)
+    .await?;
+    // Prepare the COMPLETE resource set before deleting its first byte.
+    let mut plans = vec![];
+    for r in &resources {
+        let resource: String = r.get("id");
+        if sqlx::query_scalar::<i64>("SELECT count(*) FROM resource_purges WHERE resource_id=?")
+            .bind(&resource)
+            .fetch_one(&app.db)
+            .await?
+            > 0
+        {
+            continue;
+        }
+        anyhow::ensure!(
+            r.get::<String, _>("status") == "verified",
+            "Unfinished upload blocks permanent deletion"
+        );
+        let path = PathBuf::from(r.get::<String, _>("path"));
+        anyhow::ensure!(
+            path.starts_with(root) && path.canonicalize()? == path,
+            "Resource outside approved deletion root"
+        );
+        let hash: String = r.get("sha256");
+        anyhow::ensure!(
+            crate::storage::sha256(&path).await? == hash,
+            "Original changed; permanent deletion refused"
+        );
+        plans.push((resource, path, hash));
+    }
+    let mut tx = app.db.begin().await?;
+    for (resource, path, hash) in plans {
+        sqlx::query("INSERT INTO resource_purges(resource_id,path,sha256,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+            .bind(resource).bind(path.to_string_lossy().as_ref()).bind(hash).bind(now()).execute(&mut *tx).await?;
+    }
+    sqlx::query("UPDATE renditions SET state='purging' WHERE asset_id=? AND version=?")
+        .bind(asset)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for r in resources {
+        let resource: String = r.get("id");
+        let plan = sqlx::query("SELECT * FROM resource_purges WHERE resource_id=?")
+            .bind(&resource)
             .fetch_one(&app.db)
             .await?;
-            if others == 0 {
-                match tokio::fs::remove_file(&path).await {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(e.into()),
-                }
-            }
+        let path: String = plan.get("path");
+        let others: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM resources WHERE path=? AND status<>'expired' AND id<>?",
+        )
+        .bind(&path)
+        .bind(&resource)
+        .fetch_one(&app.db)
+        .await?;
+        if others == 0 {
+            safe_unlink(root, std::path::Path::new(&path), Some(plan.get("sha256"))).await?;
         }
+        let mut tx = app.db.begin().await?;
         sqlx::query("UPDATE resources SET status='expired',path=NULL WHERE id=?")
-            .bind(r.get::<String, _>("id"))
-            .execute(&app.db)
+            .bind(&resource)
+            .execute(&mut *tx)
             .await?;
-        count += 1;
+        sqlx::query("DELETE FROM resource_purges WHERE resource_id=?")
+            .bind(resource)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
-    let previews=sqlx::query("SELECT p.* FROM previews p JOIN assets a ON a.id=p.asset_id JOIN renditions v ON v.asset_id=p.asset_id AND v.version=p.version WHERE a.source_id IS NULL AND (a.deleted_at<? OR v.superseded_at<?)").bind(cutoff).bind(cutoff).fetch_all(&app.db).await?;
+    let previews = sqlx::query("SELECT * FROM previews WHERE asset_id=? AND version=?")
+        .bind(asset)
+        .bind(version)
+        .fetch_all(&app.db)
+        .await?;
     for p in previews {
-        let path = p.get::<String, _>("path");
+        let path = PathBuf::from(p.get::<String, _>("path"));
         let size = tokio::fs::metadata(&path)
             .await
             .map(|m| m.len())
             .unwrap_or(0);
-        if tokio::fs::remove_file(&path).await.is_ok() {
-            adjust_cache(app, size, 0);
-        }
+        safe_unlink(&app.config.cache, &path, None).await?;
+        adjust_cache(app, size, 0);
         sqlx::query("DELETE FROM previews WHERE asset_id=? AND version=? AND kind=?")
-            .bind(p.get::<String, _>("asset_id"))
-            .bind(p.get::<i64, _>("version"))
+            .bind(asset)
+            .bind(version)
             .bind(p.get::<String, _>("kind"))
             .execute(&app.db)
             .await?;
     }
-    sqlx::query("UPDATE renditions SET state='expired' WHERE state='ready' AND NOT EXISTS(SELECT 1 FROM resources r WHERE r.asset_id=renditions.asset_id AND r.version=renditions.version AND r.status='verified')")
-        .execute(&app.db).await?;
-    Ok(json!({"expired_resources":count,"run_id":id()}))
+    sqlx::query("UPDATE renditions SET state='expired' WHERE asset_id=? AND version=?")
+        .bind(asset)
+        .bind(version)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+async fn purge_asset(app: &App, asset: &str, indexed: bool) -> anyhow::Result<()> {
+    let row = sqlx::query("SELECT * FROM assets WHERE id=?")
+        .bind(asset)
+        .fetch_one(&app.db)
+        .await?;
+    anyhow::ensure!(
+        row.get::<Option<i64>, _>("deleted_at").is_some(),
+        "Only Trash can be permanently deleted"
+    );
+    let source: Option<String> = row.get("source_id");
+    anyhow::ensure!(source.is_some() == indexed, "Storage policy differs");
+    let root = if let Some(source) = source {
+        let root = crate::sources::source_ready(app, &source).await?;
+        let trash = root.join(".photos-trash");
+        anyhow::ensure!(
+            trash.canonicalize()? == trash,
+            "Indexed trash root missing or symlinked"
+        );
+        trash
+    } else {
+        app.check_originals().map_err(|e| anyhow::anyhow!(e.1))?;
+        app.config.originals.canonicalize()?
+    };
+    sqlx::query("UPDATE assets SET file_state='purging' WHERE id=?")
+        .bind(asset)
+        .execute(&app.db)
+        .await?;
+    let versions = sqlx::query(
+        "SELECT version FROM renditions WHERE asset_id=? AND state<>'expired' ORDER BY version",
+    )
+    .bind(asset)
+    .fetch_all(&app.db)
+    .await?;
+    for version in versions {
+        purge_version(app, asset, version.get("version"), &root).await?;
+    }
+    let mut tx = app.db.begin().await?;
+    sqlx::query("UPDATE assets SET purged_at=?,updated_at=?,file_state='ready',purge_error=NULL,purge_retry_at=0 WHERE id=?").bind(now()).bind(now()).bind(asset).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO changes(library_id,asset_id,kind) SELECT library_id,id,'purged' FROM assets WHERE id=?").bind(asset).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM jobs WHERE asset_id=?")
+        .bind(asset)
+        .execute(&mut *tx)
+        .await?;
+    // Invalidate any retained embeddings; no longer useful for permanently removed photos.
+    sqlx::query("DELETE FROM visual_jobs WHERE asset_id=?")
+        .bind(asset)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM indexed_purge_requests WHERE asset_id=?")
+        .bind(asset)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn purge_asset_locked(app: &App, asset: &str, indexed: bool) -> crate::Result<()> {
+    let _guard = app.writes.lock().await;
+    purge_asset(app, asset, indexed).await?;
+    Ok(())
+}
+
+pub async fn retention_batch_locked(
+    app: &App,
+    limit: i64,
+    include_superseded: bool,
+) -> crate::Result<()> {
+    let _guard = app.writes.lock().await;
+    let cutoff = now() - 30 * 86400;
+    let assets=sqlx::query("SELECT a.id FROM assets a WHERE a.source_id IS NULL AND a.purged_at IS NULL AND a.deleted_at<=? AND a.purge_retry_at<=?
+        AND NOT EXISTS(SELECT 1 FROM library_operations o WHERE o.library_id=a.library_id AND o.state='restoring')
+        ORDER BY a.deleted_at,a.id LIMIT ?").bind(cutoff).bind(now()).bind(limit).fetch_all(&app.db).await?;
+    let mut failure = None;
+    for asset in assets {
+        if let Err(error) = purge_asset(app, asset.get("id"), false).await {
+            tracing::error!(%error,"managed retention preserved a failed asset");
+            sqlx::query("UPDATE assets SET purge_error='Permanent deletion paused; check storage identity, resource checksums and server logs',purge_retry_at=? WHERE id=?")
+                .bind(now()+300).bind(asset.get::<String,_>("id")).execute(&app.db).await?;
+            failure = Some(crate::Error::conflict(
+                "Some permanent deletions are paused; see Library settings and server logs",
+            ));
+        }
+    }
+    // Do not broaden automatic Trash cleanup into deletion of active photos'
+    // historical versions. That existing policy remains explicit CLI maintenance.
+    if !include_superseded {
+        return failure.map_or(Ok(()), Err);
+    }
+    let versions=sqlx::query("SELECT r.asset_id,r.version FROM renditions r JOIN assets a ON a.id=r.asset_id
+        WHERE a.source_id IS NULL AND a.deleted_at IS NULL AND r.superseded_at<=? AND r.state<>'expired'
+        ORDER BY r.superseded_at LIMIT ?").bind(cutoff).bind(limit).fetch_all(&app.db).await?;
+    if !versions.is_empty() {
+        app.check_originals()?;
+    }
+    for v in versions {
+        purge_version(
+            app,
+            v.get("asset_id"),
+            v.get("version"),
+            &app.config.originals.canonicalize()?,
+        )
+        .await?;
+    }
+    failure.map_or(Ok(()), Err)
 }

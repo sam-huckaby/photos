@@ -16,6 +16,10 @@ version = {"type": "object", "required": ["resources"], "properties": {
     "resources": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/components/schemas/ResourceInput"}}, **device
 }}
 schemas = {
+    "LibraryDeletion": {"type": "object", "required": ["mode"], "properties": {
+        "mode": {"enum": ["transfer", "delete"]},
+        "destination_id": string, "new_library_name": {"type": "string", "minLength": 1, "maxLength": 200}
+    }, "description": "Owner account only. Transfer requires exactly one existing owned active destination or new_library_name; delete accepts neither."},
     "VisualControl": {"type": "object", "required": ["action"], "properties": {
         "action": {"enum": ["enable", "disable", "pause", "resume", "index", "retry"]}
     }},
@@ -62,6 +66,7 @@ schemas = {
     "Error": {"type": "object", "required": ["error"], "properties": {"error": string}}
 }
 request_schemas = {
+    "crate::libraries::start": "LibraryDeletion",
     "auth::bootstrap": "Credentials", "auth::login": "Credentials", "create_asset": "AssetInput",
     "new_version": "VersionInput", "create_token": "TokenInput", "reconcile": "Reconcile",
     "create_library": "LibraryName", "crate::sources::rename_library": "LibraryName",
@@ -108,6 +113,8 @@ for path, chain in routes:
                 "403": {"description": "Access denied"}, "404": {"description": "Not found or inaccessible"}}}
         if handler in ["health", "crate::ops::ready", "auth::bootstrap", "auth::login", "ticket_media"]:
             operation["security"] = []
+        if handler.startswith("crate::libraries::"):
+            operation["responses"]["409"] = {"description": "Pending uploads/file operations, nonactive library, or incompatible transfer destination"}
         if handler=="crate::ops::ready":
             operation["description"]="Minimal unauthenticated readiness: database and managed-original mount. No paths/counts."
             operation["responses"]["503"]={"description":"Database or managed-original storage unavailable"}

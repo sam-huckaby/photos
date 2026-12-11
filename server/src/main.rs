@@ -233,10 +233,11 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     let output = match cli.command {
         Action::Serve { bind, web } => {
+            let listener = tokio::net::TcpListener::bind(bind).await?;
             let worker = tokio::spawn(media::worker(app.clone()));
             let indexing = tokio::spawn(photos::sources::worker(app.clone()));
             let visual = tokio::spawn(photos::visual::worker(app.clone()));
-            let listener = tokio::net::TcpListener::bind(bind).await?;
+            let lifecycle = tokio::spawn(photos::libraries::worker(app.clone()));
             tracing::info!(%bind,"photos ready");
             axum::serve(listener, api::router(app.clone(), web))
                 .with_graceful_shutdown(async {
@@ -255,6 +256,7 @@ async fn main() -> anyhow::Result<()> {
             worker.abort();
             indexing.abort();
             visual.abort();
+            lifecycle.abort();
             json!({"status":"stopped"})
         }
         Action::Import { action } => match action {
@@ -309,12 +311,12 @@ async fn main() -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!("{}", e.1))?
         }
         Action::Libraries => {
-            let rows = sqlx::query("SELECT id,name FROM libraries")
+            let rows = sqlx::query("SELECT id,name,state FROM libraries WHERE state<>'removed'")
                 .fetch_all(&app.db)
                 .await?;
             json!(rows
                 .iter()
-                .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name")}))
+                .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"state":r.get::<String,_>("state")}))
                 .collect::<Vec<_>>())
         }
         Action::Process { asset, version } => {

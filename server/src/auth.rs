@@ -92,6 +92,25 @@ impl Auth {
         if allowed == 0 {
             return Err(Error::missing());
         }
+        let state: String = sqlx::query_scalar("SELECT state FROM libraries WHERE id=?")
+            .bind(library)
+            .fetch_one(&app.db)
+            .await?;
+        if state == "removed" {
+            return Err(Error::missing());
+        }
+        if state != "active" && (scope != "read" || self.account().is_err()) {
+            return Err(Error::conflict("Library is being deleted or transferred; only account browsing and owner recovery are available"));
+        }
+        if scope != "read" {
+            let incoming:i64=sqlx::query_scalar("SELECT count(*) FROM library_operations WHERE destination_id=? AND state='transferring'")
+                .bind(library).fetch_one(&app.db).await?;
+            if incoming > 0 {
+                return Err(Error::conflict(
+                    "Destination is receiving a library transfer; mutations are temporarily paused",
+                ));
+            }
+        }
         Ok(())
     }
     pub async fn asset(
@@ -106,6 +125,14 @@ impl Auth {
             .await?
             .ok_or_else(Error::missing)?;
         self.library(app, row.get("library_id"), scope).await?;
+        if scope != "read"
+            && (row.get::<Option<i64>, _>("purged_at").is_some()
+                || row.get::<String, _>("file_state") == "purging")
+        {
+            return Err(Error::conflict(
+                "Permanent deletion has started; originals are no longer restorable",
+            ));
+        }
         if let Some(album) = &self.album {
             let n: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM album_assets WHERE album_id=? AND asset_id=?",

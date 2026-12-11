@@ -5,6 +5,7 @@ import { Aperture, Images, Heart, Folder, Trash2, Settings, Upload, Search, X, L
 import { api, type Asset, type Album, type Library, type Page, type Filter, type Selection, type Tag, token } from './api'
 import { uploadFile } from './upload'
 import { Modal, MediaImage } from './ui'
+import { LibraryDeletion, retentionNotice } from './LibraryDeletion'
 import { Viewer } from './Viewer'
 import { SettingsPanel } from './Settings'
 import { LibrarySettings } from './LibrarySettings'
@@ -59,10 +60,14 @@ function LibraryApp({ onLogout }: { onLogout: () => void }) {
   const [viewer, setViewer] = useState<Asset | null>(null), [albumDialog, setAlbumDialog] = useState<'create' | 'add' | 'edit' | null>(null)
   const [tagDialog, setTagDialog] = useState(false)
   const [createLibrary, setCreateLibrary] = useState(false), [libraryBusy, setLibraryBusy] = useState(false), [libraryError, setLibraryError] = useState('')
-  function refreshLibraries() { api<Library[]>('/libraries').then(setLibraries).catch(e => setError(e.message)) }
+  function refreshLibraries() { api<Library[]>('/libraries').then(v => {
+    setLibraries(v)
+    setLibrary(current => v.some(l => l.id === current) ? current : v[0]?.id || '')
+  }).catch(e => setError(e.message)) }
   const epoch = useRef(0), anchor = useRef(0), fileInput = useRef<HTMLInputElement>(null), searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const selectDate = useRef<string | null>(null)
   const view = location.view, albumID = location.album
+  const libraryState = libraries.find(l => l.id === library)?.state || 'active'
   const canVisualSearch = !['trash', 'settings', 'library', 'map', 'albums'].includes(view)
   const visualSearch = canVisualSearch && searchMode === 'visual'
   const currentAlbum = albums.find(a => a.id === albumID)
@@ -94,6 +99,16 @@ function LibraryApp({ onLogout }: { onLogout: () => void }) {
     api<typeof user>('/me').then(setUser).catch(e => setError(e.message))
   }, [])
   useEffect(() => { if (library) try { localStorage.setItem('photos-library', library) } catch { /* browser storage is optional */ } }, [library])
+  useEffect(() => { const timer = setInterval(refreshLibraries, 5000); return () => clearInterval(timer) }, [])
+  useEffect(() => { setRefresh(n => n + 1) }, [libraryState])
+  useEffect(() => {
+    if (libraryState === 'active' || selectionMode || viewer || busy) return
+    const timer = setInterval(() => setRefresh(n => n + 1), 5000)
+    return () => clearInterval(timer)
+  }, [libraryState, selectionMode, viewer, busy])
+  useEffect(() => {
+    setViewer(null); setAssets([]); setAlbums([]); setTags([]); setBuckets([]); setTotal(0); clearSelection()
+  }, [library])
   useEffect(() => { if (location.library && libraries.some(item => item.id === location.library)) setLibrary(location.library) }, [location.library, libraries])
   useEffect(() => {
     if (!library) return
@@ -177,7 +192,7 @@ function LibraryApp({ onLogout }: { onLogout: () => void }) {
   const title = albumID ? currentAlbum?.name || 'Album' : ({ photos: 'Photos', albums: 'Albums', favorites: 'Favorites', archive: 'Archive', map: 'Map', trash: 'Trash', settings: 'Settings', library: 'Library settings' }[view])
   return <div className="app">
     <aside className={`sidebar ${mobileNav ? 'visible' : ''}`}><a href="#photos" className="brand"><Aperture size={28} />Photos</a>
-      <select aria-label="Library" value={library} onChange={e => { setLibrary(e.target.value); navigate('photos') }}>{libraries.map(l => <option value={l.id} key={l.id}>{l.name}</option>)}</select>
+      <select aria-label="Library" value={library} onChange={e => { setLibrary(e.target.value); navigate('photos') }}>{libraries.map(l => <option value={l.id} key={l.id}>{l.name}{l.state && l.state !== 'active' ? ` · ${l.state === 'deleting' ? 'Deleting' : 'Transferring'}` : ''}</option>)}</select>
       <div className="library-buttons"><button className="text-button" onClick={() => { setLibraryError(''); setCreateLibrary(true) }}><Plus size={14} />New library</button><button className="icon" aria-label="Library settings" onClick={() => navigate('library')}><Settings size={16} /></button></div>
       <nav>{([['photos', Images, 'Photos'], ['albums', Folder, 'Albums'], ['favorites', Heart, 'Favorites'], ['archive', Archive, 'Archive'], ['map', MapPin, 'Map']] as const).map(([v, Icon, label]) =>
         <button key={v} className={view === v && !albumID ? 'active' : ''} onClick={() => navigate(v)}><Icon size={19} />{label}</button>)}</nav>
@@ -189,7 +204,7 @@ function LibraryApp({ onLogout }: { onLogout: () => void }) {
     <div className="workspace"><header className="topbar"><button className="icon mobile-menu" aria-label="Navigation" onClick={() => setMobileNav(!mobileNav)}><Menu /></button>
       <div className="search"><Search size={19} /><input aria-label="Search photos" placeholder={visualSearch ? 'Describe a photo' : 'Search filenames and descriptions'} maxLength={250} onChange={e => { const value = e.target.value; if (searchTimer.current) clearTimeout(searchTimer.current); searchTimer.current = setTimeout(() => setQuery(value), 350) }} /></div>
       <select aria-label="Search mode" disabled={!canVisualSearch} value={visualSearch ? 'visual' : 'metadata'} onChange={e => setSearchMode(e.target.value as 'metadata' | 'visual')}><option value="metadata">Filename / description</option><option value="visual">Visual search</option></select>
-      <button className="secondary" disabled={busy || !library} onClick={() => fileInput.current?.click()}><Upload size={17} /><span>Upload</span></button>
+      <button className="secondary" disabled={busy || !library || libraryState !== 'active'} onClick={() => fileInput.current?.click()}><Upload size={17} /><span>Upload</span></button>
       <input ref={fileInput} hidden type="file" multiple accept="image/*,video/*,.heic,.heif" onChange={e => void upload(e.target.files)} /></header>
       <main className="main"><div className="page-heading"><div><h1>{title}</h1>{albumID && currentAlbum?.description && <p className="album-description">{currentAlbum.description}</p>}</div>
         <div className="heading-actions">{albumID && <button className="secondary" onClick={() => setAlbumDialog('edit')}><MoreHorizontal size={18} />Album settings</button>}
@@ -197,9 +212,10 @@ function LibraryApp({ onLogout }: { onLogout: () => void }) {
           {!['settings', 'albums', 'map', 'library'].includes(view) && <><button className="icon" aria-label="Filters" aria-pressed={advanced} onClick={() => setAdvanced(!advanced)}><SlidersHorizontal size={19} /></button><select aria-label="Grid size" value={density} onChange={e => setDensity(Number(e.target.value))}><option value={150}>Small</option><option value={220}>Medium</option><option value={320}>Large</option></select></>}</div></div>
         {error && <div className="banner error" role="alert">{error}<button className="icon" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
         {notice && <div className="banner" role="status">{notice}<button className="icon" aria-label="Dismiss notification" onClick={() => setNotice('')}><X size={16} /></button></div>}
-        {view === 'trash' && <p className="banner trash-notice">Managed uploads in Trash can be restored for 30 days. After that, they may be permanently deleted during cleanup. Indexed files are moved to the source's .photos-trash directory and kept until you manually empty it. Manually removed files cannot be restored.</p>}
+        {libraryState !== 'active' && <p className="banner" role="status">Library {libraryState === 'deleting' ? 'Deleting' : 'Transferring'} — uploads and changes are disabled. Open Library settings for progress and recovery.</p>}
+        {view === 'trash' && <><p className="banner trash-notice">{retentionNotice}</p><LibraryDeletion library={library} onUpdated={refreshLibraries} trash /></>}
         {visualSearch && <p className="note" role="status">{query.trim() ? 'Up to 100 indexed photos, ranked by visual similarity within your filters. Nearest matches may not contain the requested subject.' : 'Describe what you want to find. Enable indexing for this library in Settings → Processing and Imports.'}</p>}
-        {view === 'library' ? <LibrarySettings library={library} onUpdated={refreshLibraries} onError={setError} /> : view === 'settings' ? <SettingsPanel library={library} admin={user.admin} onError={setError} /> : view === 'map' ? <MapView library={library} onOpen={async id => { try { setViewer(await api<Asset>(`/assets/${id}`)) } catch (e) { setError((e as Error).message) } }} /> :
+        {!library && view !== 'settings' ? <div className="empty">No libraries. Create a new library to get started.</div> : view === 'library' ? <LibrarySettings library={library} onUpdated={refreshLibraries} onError={setError} /> : view === 'settings' ? <SettingsPanel library={library} admin={user.admin} onError={setError} /> : view === 'map' ? <MapView library={library} onOpen={async id => { try { setViewer(await api<Asset>(`/assets/${id}`)) } catch (e) { setError((e as Error).message) } }} /> :
           view === 'albums' ? <div className="album-grid">{albums.map(a => <button className="album-card" key={a.id} onClick={() => navigate('photos', a.id)}><div className="album-cover">{a.cover_asset_id ? <MediaImage asset={{ id: a.cover_asset_id, version: a.cover_version || 1, name: a.name }} /> : <Folder size={44} strokeWidth={1} />}</div><h2>{a.name}</h2><span>{a.count} photos and videos</span></button>)}
             {albums.length === 0 && <div className="empty">No albums</div>}</div> :
             <><div className="filters"><select aria-label="Media type" value={media} onChange={e => setMedia(e.target.value)}><option value="">All media</option><option value="photo">Photos</option><option value="video">Videos</option><option value="live">Live Photos</option></select>

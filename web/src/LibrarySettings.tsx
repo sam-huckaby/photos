@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, bytes } from './api'
 import './libraries.css'
+import { LibraryDeletion } from './LibraryDeletion'
 
 export type Ingest = { id: string; source_id: string; library_id: string; library_name: string; path: string; phase: string; state: string; error: string | null; files: number; bytes: number; indexed: number; skipped: number; failed: number }
 type Detail = {
-  id: string; name: string; owner: boolean; configure_sources: boolean; approved_roots: string[]
+  id: string; name: string; state: string; owner: boolean; configure_sources: boolean; approved_roots: string[]
   members: { id: string; name: string; email: string; owner: boolean }[]
   sources: { id: string; path: string; trash_path: string; available: boolean; error: string | null }[]
   ingests: Ingest[]
@@ -60,16 +61,16 @@ export function LibrarySettings({ library, onUpdated, onError }: { library: stri
     {error && <p role="alert" className="error">{error}</p>}
     {!detail ? <p role="status">Loading library…</p> : <>
       <section className="panel"><h2>Library</h2>
-        {detail.owner ? <form key={detail.id} onSubmit={async e => { e.preventDefault(); try { await action(`/libraries/${library}`, { name: new FormData(e.currentTarget).get('name') }, 'PATCH') } catch { /* shown above */ } }}>
+        {detail.owner && detail.state === 'active' ? <form key={detail.id} onSubmit={async e => { e.preventDefault(); try { await action(`/libraries/${library}`, { name: new FormData(e.currentTarget).get('name') }, 'PATCH') } catch { /* shown above */ } }}>
           <label>Library name<input name="name" defaultValue={detail.name} maxLength={200} required /></label><button className="secondary" disabled={busy}>Save library</button>
         </form> : <p>{detail.name}</p>}
       </section>
       <section className="panel"><h2>Members</h2>
         <p className="note">Members can browse, upload, organize, trash, and restore this library's photos. Only the owner manages membership. Other private libraries are not shared.</p>
         {detail.members.map(member => <div className="resource" key={member.id}><span>{member.name}<small>{member.email}{member.owner ? ' · Owner' : ' · Contributor'}</small></span>
-          {detail.owner && !member.owner && <button className="text-button danger" disabled={busy} onClick={() => { if (confirm(`Remove ${member.name} from this library?`)) void action(`/libraries/${library}/members/${member.id}`, undefined, 'DELETE').catch(() => {}) }}>Remove member</button>}
+          {detail.owner && detail.state === 'active' && !member.owner && <button className="text-button danger" disabled={busy} onClick={() => { if (confirm(`Remove ${member.name} from this library?`)) void action(`/libraries/${library}/members/${member.id}`, undefined, 'DELETE').catch(() => {}) }}>Remove member</button>}
         </div>)}
-        {detail.owner && <form onSubmit={async e => { e.preventDefault(); const form = e.currentTarget; try { await action(`/libraries/${library}/members`, { email: new FormData(form).get('email') }); form.reset() } catch { /* shown above */ } }}>
+        {detail.owner && detail.state === 'active' && <form onSubmit={async e => { e.preventDefault(); const form = e.currentTarget; try { await action(`/libraries/${library}/members`, { email: new FormData(form).get('email') }); form.reset() } catch { /* shown above */ } }}>
           <label>Existing account email<input name="email" type="email" required /></label><button className="secondary" disabled={busy}>Add member</button>
         </form>}
       </section>
@@ -93,6 +94,7 @@ export function LibrarySettings({ library, onUpdated, onError }: { library: stri
       {detail.operations.length > 0 && <section className="panel wide"><h2>File operations needing attention</h2>{detail.operations.map(op => <div className="source-entry" key={op.id}><strong>{op.name} · {op.operation} · {op.state}</strong><p className="error">{op.error}</p>
         <button className="secondary" disabled={busy || op.state === 'pending'} onClick={() => void action(`/source-operations/${op.id}/retry`).catch(() => {})}>Retry file operation</button>
       </div>)}</section>}
+      <LibraryDeletion library={library} onUpdated={onUpdated} />
     </>}
   </div>
 }

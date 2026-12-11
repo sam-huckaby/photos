@@ -40,6 +40,18 @@ pub fn router(app: App, web: PathBuf) -> Router {
             get(crate::sources::library).patch(crate::sources::rename_library),
         )
         .route(
+            "/api/v1/libraries/{id}/deletion",
+            post(crate::libraries::start),
+        )
+        .route(
+            "/api/v1/libraries/{id}/deletion/cancel",
+            post(crate::libraries::cancel),
+        )
+        .route(
+            "/api/v1/libraries/{id}/trash/empty-indexed",
+            post(crate::libraries::empty_indexed),
+        )
+        .route(
             "/api/v1/libraries/{id}/members",
             post(crate::sources::add_member),
         )
@@ -123,8 +135,33 @@ pub fn router(app: App, web: PathBuf) -> Router {
             ServeDir::new(&web).not_found_service(ServeFile::new(web.join("index.html"))),
         )
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            lifecycle_gate,
+        ))
         .layer(axum::middleware::from_fn(request_budget))
         .with_state(app)
+}
+async fn lifecycle_gate(
+    State(app): State<App>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = request.uri().path();
+    let lifecycle_action = request.method() == axum::http::Method::POST
+        && path.starts_with("/api/v1/libraries/")
+        && (path.ends_with("/deletion")
+            || path.ends_with("/deletion/cancel")
+            || path.ends_with("/trash/empty-indexed"));
+    if lifecycle_action
+        || request.method() == axum::http::Method::GET
+        || request.method() == axum::http::Method::HEAD
+    {
+        next.run(request).await
+    } else {
+        let _guard = app.lifecycle.read().await;
+        next.run(request).await
+    }
 }
 async fn request_budget(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
@@ -140,7 +177,7 @@ async fn request_budget(request: axum::extract::Request, next: axum::middleware:
     let headers = response.headers_mut();
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
-    headers.insert("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'".parse().unwrap());
+    headers.insert("content-security-policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'".parse().unwrap());
     if headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
@@ -244,11 +281,11 @@ async fn create_user(
 }
 async fn libraries(State(app): State<App>, a: Auth) -> Result<Json<Value>> {
     a.scope("read")?;
-    let rows=sqlx::query("SELECT l.* FROM libraries l JOIN memberships m ON m.library_id=l.id WHERE m.user_id=? AND (? IS NULL OR l.id=?)")
-        .bind(&a.user).bind(&a.library).bind(&a.library).fetch_all(&app.db).await?;
+    let rows=sqlx::query("SELECT l.* FROM libraries l JOIN memberships m ON m.library_id=l.id WHERE l.state<>'removed' AND m.user_id=? AND (? IS NULL OR l.id=?) AND (l.state='active' OR ?::boolean)")
+        .bind(&a.user).bind(&a.library).bind(&a.library).bind(a.account().is_ok()).fetch_all(&app.db).await?;
     Ok(Json(json!(rows
         .iter()
-        .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"owner":r.get::<Option<String>,_>("owner_id").as_deref()==Some(a.user.as_str())}))
+        .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"state":r.get::<String,_>("state"),"owner":r.get::<Option<String>,_>("owner_id").as_deref()==Some(a.user.as_str())}))
         .collect::<Vec<_>>())))
 }
 #[derive(Deserialize)]
@@ -304,6 +341,7 @@ async fn create_token(
 ) -> Result<Json<Value>> {
     a.account()?;
     a.library(&app, &v.library_id, "read").await?;
+    crate::libraries::active(&app, &v.library_id).await?;
     if let Some(album) = &v.album_id {
         let r = sqlx::query("SELECT library_id FROM albums WHERE id=?")
             .bind(album)
@@ -348,7 +386,7 @@ pub(crate) fn asset_json(r: &sqlx::postgres::PgRow) -> Value {
     json!({"id":r.get::<String,_>("id"),"library_id":r.get::<String,_>("library_id"),"name":r.get::<String,_>("name"),
         "media_type":r.get::<String,_>("media_type"),"captured_at":r.get::<Option<String>,_>("captured_at"),
         "favorite":r.get::<i64,_>("favorite")!=0,"version":r.get::<i64,_>("current_version"),
-        "deleted_at":r.get::<Option<i64>,_>("deleted_at"),"updated_at":r.get::<i64,_>("updated_at"),"created_at":r.get::<i64,_>("created_at"),
+        "deleted_at":r.get::<Option<i64>,_>("deleted_at"),"purged_at":r.get::<Option<i64>,_>("purged_at"),"updated_at":r.get::<i64,_>("updated_at"),"created_at":r.get::<i64,_>("created_at"),
         "width":r.get::<Option<i64>,_>("width"),"height":r.get::<Option<i64>,_>("height"),
         "duration_seconds":r.get::<Option<f64>,_>("duration_seconds"),
         "archived":r.get::<i64,_>("archived")!=0,"description":r.get::<String,_>("description"),"rating":r.get::<i64,_>("rating"),

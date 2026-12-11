@@ -7,7 +7,7 @@ export type Asset = {
   storage_type: 'managed' | 'indexed'; file_state: string;
   similarity?: number;
 }
-export type Library = { id: string; name: string; owner?: boolean }
+export type Library = { id: string; name: string; owner?: boolean; state?: 'active' | 'transferring' | 'deleting' | 'removed' }
 export type Album = Library & { library_id: string; count: number; description: string; cover_asset_id: string | null; cover_version: number | null; sort_order: string }
 export type Filter = { library_id?: string; album_id?: string; q?: string; media_type?: string; favorite?: boolean; archived?: boolean; include_archived?: boolean; trash?: boolean; unassigned?: boolean; from?: string; to?: string; min_rating?: number; tag_id?: string; sort?: string; date_basis?: 'capture' | 'deleted' }
 export type Selection = { ids: string[] } | { filter: Filter; exclude_ids: string[] }

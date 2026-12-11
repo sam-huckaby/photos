@@ -16,6 +16,934 @@ struct Test {
     token: String,
     library: String,
 }
+
+async fn lifecycle_ticks(t: &Test, count: usize) {
+    for _ in 0..count {
+        photos::libraries::tick(&t.app).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn library_deletion_cancellation_restores_only_its_own_trash_and_blocks_writes() {
+    let t = Test::new().await;
+    let old = t.store(b"previous-trash").await;
+    let fresh = t.store(b"fresh-library-photo").await;
+    t.req("DELETE", &format!("/assets/{old}"), None).await;
+    let timestamp = t.req("GET", &format!("/assets/{old}"), None).await.1["deleted_at"].clone();
+    let start = t
+        .req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"})),
+        )
+        .await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    assert_eq!(t.req("POST","/assets",Some(json!({"library_id":t.library,"name":"blocked","media_type":"photo","resources":[{"name":"x","role":"still","mime":"image/jpeg","size":1,"sha256":auth::hash("x")}]}))).await.0,StatusCode::CONFLICT);
+    assert_eq!(
+        t.req(
+            "PATCH",
+            &format!("/libraries/{}", t.library),
+            Some(json!({"name":"blocked"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    lifecycle_ticks(&t, 4).await;
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["state"],
+        "deleting"
+    );
+    assert!(t.req("GET", &format!("/assets/{fresh}"), None).await.1["deleted_at"].is_number());
+    assert_eq!(
+        t.req("POST", &format!("/assets/{fresh}/restore"), None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion/cancel", t.library),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    lifecycle_ticks(&t, 4).await;
+    assert!(t.req("GET", &format!("/assets/{fresh}"), None).await.1["deleted_at"].is_null());
+    assert_eq!(
+        t.req("GET", &format!("/assets/{old}"), None).await.1["deleted_at"],
+        timestamp
+    );
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["state"],
+        "active"
+    );
+    let paths = sqlx::query("SELECT path,sha256 FROM resources WHERE asset_id=ANY(?)")
+        .bind(vec![old, fresh])
+        .fetch_all(&t.app.db)
+        .await
+        .unwrap();
+    for path in paths {
+        assert_eq!(
+            storage::sha256(std::path::Path::new(path.get::<&str, _>("path")))
+                .await
+                .unwrap(),
+            path.get::<String, _>("sha256")
+        );
+    }
+}
+
+#[tokio::test]
+async fn automatic_library_retention_obeys_boundary_and_finishes_last_library() {
+    let t = Test::new().await;
+    let asset = t.store(b"automatic-expiry").await;
+    let path: String = sqlx::query_scalar("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    lifecycle_ticks(&t, 3).await;
+    assert!(std::path::Path::new(&path).exists());
+    sqlx::query("UPDATE assets SET deleted_at=? WHERE id=?")
+        .bind(photos::now() - 30 * 86400 + 60)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    lifecycle_ticks(&t, 1).await;
+    assert!(std::path::Path::new(&path).exists());
+    sqlx::query("UPDATE assets SET deleted_at=? WHERE id=?")
+        .bind(photos::now() - 30 * 86400)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    lifecycle_ticks(&t, 1).await;
+    assert!(!std::path::Path::new(&path).exists());
+    assert_eq!(t.req("GET", "/libraries", None).await.1, json!([]));
+    assert_eq!(
+        t.req("GET", &format!("/libraries/{}", t.library), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        t.req("POST", "/libraries", Some(json!({"name":"Start again"})))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn library_transfer_preserves_paths_metadata_albums_tags_sources_and_existing_trash() {
+    let t = Test::new().await;
+    let managed = t.store(b"managed-transfer").await;
+    let (root, source) = external_source(&t).await;
+    let run = source_run(&t, &source).await;
+    t.req("POST", &format!("/ingests/{run}/start"), None).await;
+    drain_sources(&t).await;
+    let asset = t.req("GET", "/assets", None).await.1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["storage_type"] == "indexed")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.req("DELETE", &format!("/assets/{asset}"), None).await;
+    let album = t
+        .req(
+            "POST",
+            "/albums",
+            Some(json!({"library_id":t.library,"name":"Preserved album"})),
+        )
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.req("POST", &format!("/albums/{album}/assets/{managed}"), None)
+        .await;
+    let tag = t
+        .req(
+            "POST",
+            "/tags",
+            Some(json!({"library_id":t.library,"name":"Shared tag name"})),
+        )
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.req(
+        "POST",
+        "/assets/bulk",
+        Some(json!({"action":"tag","selection":{"ids":[managed]},"tag_id":tag})),
+    )
+    .await;
+    let destination = t
+        .req("POST", "/libraries", Some(json!({"name":"Destination"})))
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let destination_tag = t
+        .req(
+            "POST",
+            "/tags",
+            Some(json!({"library_id":destination,"name":"Shared tag name"})),
+        )
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = sqlx::query("SELECT id,path,sha256 FROM resources ORDER BY id")
+        .fetch_all(&t.app.db)
+        .await
+        .unwrap();
+    let start = t
+        .req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"transfer","destination_id":destination})),
+        )
+        .await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{destination}/deletion"),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    lifecycle_ticks(&t, 2).await;
+    assert_eq!(
+        t.req("GET", "/libraries", None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        t.req("GET", &format!("/assets/{managed}"), None).await.1["library_id"],
+        destination
+    );
+    assert!(t.req("GET", &format!("/assets/{asset}"), None).await.1["deleted_at"].is_number());
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT tag_id FROM asset_tags WHERE asset_id=?")
+            .bind(&managed)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        destination_tag
+    );
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT library_id FROM albums WHERE id=?")
+            .bind(album)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        destination
+    );
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT library_id FROM library_sources WHERE id=?")
+            .bind(source)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        destination
+    );
+    for r in before {
+        let path: String = sqlx::query_scalar("SELECT path FROM resources WHERE id=?")
+            .bind(r.get::<String, _>("id"))
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap();
+        assert_eq!(path, r.get::<String, _>("path"));
+        assert_eq!(
+            storage::sha256(std::path::Path::new(&path)).await.unwrap(),
+            r.get::<String, _>("sha256")
+        );
+    }
+    assert_eq!(
+        tokio::fs::read(root.join("notes.txt")).await.unwrap(),
+        b"leave-sidecars-alone"
+    );
+}
+
+#[tokio::test]
+async fn indexed_library_waits_forever_without_explicit_empty_and_keeps_sidecars() {
+    let t = Test::new().await;
+    let (root, source) = external_source(&t).await;
+    let run = source_run(&t, &source).await;
+    t.req("POST", &format!("/ingests/{run}/start"), None).await;
+    drain_sources(&t).await;
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    lifecycle_ticks(&t, 5).await;
+    let paths = sqlx::query("SELECT path FROM resources")
+        .fetch_all(&t.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE assets SET deleted_at=?")
+        .bind(photos::now() - 365 * 86400)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    lifecycle_ticks(&t, 2).await;
+    for p in &paths {
+        assert!(std::path::Path::new(p.get::<&str, _>("path")).exists());
+    }
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["state"],
+        "deleting"
+    );
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/trash/empty-indexed", t.library),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    lifecycle_ticks(&t, 2).await;
+    for p in paths {
+        assert!(!std::path::Path::new(p.get::<&str, _>("path")).exists());
+    }
+    assert_eq!(
+        tokio::fs::read(root.join("notes.txt")).await.unwrap(),
+        b"leave-sidecars-alone"
+    );
+    assert_eq!(t.req("GET", "/libraries", None).await.1, json!([]));
+    assert!(
+        sqlx::query_scalar::<bool>("SELECT retired FROM library_sources WHERE id=?")
+            .bind(&source)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap()
+    );
+    assert!(photos::sources::source_ready(&t.app, &source)
+        .await
+        .is_err());
+    // Removal frees the registration, without deleting the source folder/sidecar.
+    let replacement = t
+        .req("POST", "/libraries", Some(json!({"name":"Replacement"})))
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{replacement}/sources"),
+            Some(json!({"path":root}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn indexed_empty_request_does_not_include_photos_trashed_later() {
+    let t = Test::new().await;
+    let (_root, source) = external_source(&t).await;
+    let run = source_run(&t, &source).await;
+    t.req("POST", &format!("/ingests/{run}/start"), None).await;
+    drain_sources(&t).await;
+    let rows = t.req("GET", "/assets", None).await.1["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let first = rows[0]["id"].as_str().unwrap();
+    let second = rows[1]["id"].as_str().unwrap();
+    t.req("DELETE", &format!("/assets/{first}"), None).await;
+    t.req(
+        "POST",
+        &format!("/libraries/{}/trash/empty-indexed", t.library),
+        None,
+    )
+    .await;
+    t.req("DELETE", &format!("/assets/{second}"), None).await;
+    lifecycle_ticks(&t, 2).await;
+    assert!(
+        sqlx::query_scalar::<Option<i64>>("SELECT purged_at FROM assets WHERE id=?")
+            .bind(first)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sqlx::query_scalar::<Option<i64>>("SELECT purged_at FROM assets WHERE id=?")
+            .bind(second)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        t.req("POST", &format!("/assets/{second}/restore"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_unindexed_library_cancels_scan_but_preserves_every_source_file() {
+    let t = Test::new().await;
+    let (root, source) = external_source(&t).await;
+    let run = source_run(&t, &source).await; // Review only: no file has been indexed/adopted.
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    lifecycle_ticks(&t, 2).await;
+    assert_eq!(t.req("GET", "/libraries", None).await.1, json!([]));
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT state FROM library_ingests WHERE id=?")
+            .bind(run)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        "cancelled"
+    );
+    assert_eq!(
+        tokio::fs::read(root.join("one.jpg")).await.unwrap(),
+        b"external-one"
+    );
+    assert_eq!(
+        tokio::fs::read(root.join("nested/deeper/two.mp4"))
+            .await
+            .unwrap(),
+        b"external-two"
+    );
+    assert_eq!(
+        tokio::fs::read(root.join("notes.txt")).await.unwrap(),
+        b"leave-sidecars-alone"
+    );
+}
+
+#[tokio::test]
+async fn library_delete_is_owner_only_revokes_integrations_and_refuses_unfinished_uploads() {
+    let t = Test::new().await;
+    let token = t
+        .req(
+            "POST",
+            "/tokens",
+            Some(json!({"name":"integration","library_id":t.library})),
+        )
+        .await
+        .1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        request(
+            &t.app,
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(&token),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    t.req(
+        "POST",
+        "/users",
+        Some(
+            json!({"name":"Member","email":"member@example.test","password":"different-password"}),
+        ),
+    )
+    .await;
+    t.req(
+        "POST",
+        &format!("/libraries/{}/members", t.library),
+        Some(json!({"email":"member@example.test"})),
+    )
+    .await;
+    let member = request(
+        &t.app,
+        "POST",
+        "/auth/login",
+        None,
+        Some(json!({"email":"member@example.test","password":"different-password"})),
+    )
+    .await
+    .1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for action in ["deletion", "deletion/cancel", "trash/empty-indexed"] {
+        assert_eq!(
+            request(
+                &t.app,
+                "POST",
+                &format!("/libraries/{}/{action}", t.library),
+                Some(&member),
+                if action == "deletion" {
+                    Some(json!({"mode":"delete"}))
+                } else {
+                    None
+                }
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let draft = t.draft(b"unfinished").await;
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let upload = draft["uploads"][0]["id"].as_str().unwrap();
+    chunk(&t.app, &t.token, upload, 0, b"unfinished").await;
+    t.req("POST", &format!("/uploads/{upload}/complete"), None)
+        .await;
+    t.req(
+        "POST",
+        &format!("/assets/{}/finalize", draft["id"].as_str().unwrap()),
+        Some(json!({"version":1})),
+    )
+    .await;
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"delete"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&t.app, "GET", "/assets", Some(&token), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn permanent_deletion_replays_unlink_intent_after_restart() {
+    let t = Test::new().await;
+    let asset = t.store(b"restart-purge").await;
+    t.req("DELETE", &format!("/assets/{asset}"), None).await;
+    sqlx::query("UPDATE assets SET deleted_at=?,file_state='purging' WHERE id=?")
+        .bind(photos::now() - 31 * 86400)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    let r = sqlx::query("SELECT * FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO resource_purges VALUES(?,?,?,?)")
+        .bind(r.get::<String, _>("id"))
+        .bind(r.get::<String, _>("path"))
+        .bind(r.get::<String, _>("sha256"))
+        .bind(photos::now())
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    tokio::fs::remove_file(r.get::<&str, _>("path"))
+        .await
+        .unwrap(); // Crash window: unlink committed, catalog not yet expired.
+    assert!(
+        photos::backup::create(&t.app, &t._temp.path().join("unsafe-purge-snapshot"), true)
+            .await
+            .is_err()
+    );
+    let reopened = App::open((*t.app.config).clone()).await.unwrap();
+    photos::libraries::tick(&reopened).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT status FROM resources WHERE asset_id=?")
+            .bind(&asset)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        "expired"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<i64>("SELECT count(*) FROM resource_purges")
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn cancellation_of_indexed_library_deletion_preserves_restore_collision_and_recovers() {
+    let t = Test::new().await;
+    let (root, source) = external_source(&t).await;
+    let run = source_run(&t, &source).await;
+    t.req("POST", &format!("/ingests/{run}/start"), None).await;
+    drain_sources(&t).await;
+    t.req(
+        "POST",
+        &format!("/libraries/{}/deletion", t.library),
+        Some(json!({"mode":"delete"})),
+    )
+    .await;
+    lifecycle_ticks(&t, 4).await;
+    tokio::fs::write(root.join("one.jpg"), b"outside-collision")
+        .await
+        .unwrap();
+    t.req(
+        "POST",
+        &format!("/libraries/{}/deletion/cancel", t.library),
+        None,
+    )
+    .await;
+    lifecycle_ticks(&t, 5).await; // Conflict is reported on the operation, never overwrites.
+    assert_eq!(
+        tokio::fs::read(root.join("one.jpg")).await.unwrap(),
+        b"outside-collision"
+    );
+    let detail = t
+        .req("GET", &format!("/libraries/{}", t.library), None)
+        .await
+        .1;
+    assert_eq!(detail["state"], "deleting");
+    assert!(detail["lifecycle"]["operation"]["error"].is_string());
+    tokio::fs::remove_file(root.join("one.jpg")).await.unwrap(); // Only our disposable collision sentinel.
+    lifecycle_ticks(&t, 5).await;
+    assert_eq!(
+        tokio::fs::read(root.join("one.jpg")).await.unwrap(),
+        b"external-one"
+    );
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["state"],
+        "active"
+    );
+}
+
+#[tokio::test]
+async fn transfer_can_create_a_private_destination_and_is_restartable() {
+    let t = Test::new().await;
+    let asset = t.store(b"new-destination").await;
+    let source_path: String = sqlx::query_scalar("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"transfer"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let start = t
+        .req(
+            "POST",
+            &format!("/libraries/{}/deletion", t.library),
+            Some(json!({"mode":"transfer","new_library_name":"New private destination"})),
+        )
+        .await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    let destination = start.1["destination_id"].as_str().unwrap();
+    let reopened = App::open((*t.app.config).clone()).await.unwrap();
+    photos::libraries::tick(&reopened).await.unwrap();
+    photos::libraries::tick(&reopened).await.unwrap();
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["id"],
+        destination
+    );
+    assert_eq!(
+        sqlx::query_scalar::<i64>("SELECT count(*) FROM memberships WHERE library_id=?")
+            .bind(destination)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<String>("SELECT path FROM resources WHERE asset_id=?")
+            .bind(&asset)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap(),
+        source_path
+    );
+    assert_eq!(
+        tokio::fs::read(source_path).await.unwrap(),
+        b"new-destination"
+    );
+}
+
+#[tokio::test]
+async fn automatic_cleanup_does_not_unlink_resources_referenced_by_another_library() {
+    let t = Test::new().await;
+    let expired = t.store(b"shared-across-libraries").await;
+    let kept = t.store(b"shared-across-libraries").await;
+    let destination = t
+        .req(
+            "POST",
+            "/libraries",
+            Some(json!({"name":"Unrelated retained library"})),
+        )
+        .await
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Model a retained cross-library reference after catalog transfer. Never duplicate/remove the bytes.
+    sqlx::query("UPDATE assets SET library_id=? WHERE id=?")
+        .bind(&destination)
+        .bind(&kept)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    let path: String = sqlx::query_scalar("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&kept)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    t.req(
+        "POST",
+        &format!("/libraries/{}/deletion", t.library),
+        Some(json!({"mode":"delete"})),
+    )
+    .await;
+    lifecycle_ticks(&t, 3).await;
+    sqlx::query("UPDATE assets SET deleted_at=? WHERE id=?")
+        .bind(photos::now() - 31 * 86400)
+        .bind(&expired)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    lifecycle_ticks(&t, 1).await;
+    assert_eq!(
+        tokio::fs::read(path).await.unwrap(),
+        b"shared-across-libraries"
+    );
+    assert_eq!(
+        t.req("GET", &format!("/assets/{kept}"), None).await.1["library_id"],
+        destination
+    );
+    assert_eq!(
+        t.req("GET", "/libraries", None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn retention_verifies_the_complete_multipart_set_before_unlink_and_retries_safely() {
+    let t = Test::new().await;
+    let asset = t.store(b"multipart-still").await;
+    let path = t.app.config.originals.join("motion-fixture");
+    tokio::fs::write(&path, b"motion-original").await.unwrap();
+    let rid = photos::id();
+    sqlx::query("INSERT INTO resources(id,asset_id,version,role,name,mime,size,sha256,path,status) VALUES(?,?,1,'motion','motion.mov','video/quicktime',15,?,?,'verified')")
+        .bind(&rid).bind(&asset).bind(auth::hash("motion-original")).bind(path.to_str().unwrap()).execute(&t.app.db).await.unwrap();
+    sqlx::query("UPDATE renditions SET expected_resources=2 WHERE asset_id=?")
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE assets SET media_type='live',deleted_at=? WHERE id=?")
+        .bind(photos::now() - 31 * 86400)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    tokio::fs::write(&path, b"external-change").await.unwrap();
+    assert!(photos::libraries::tick(&t.app).await.is_err());
+    let paths = sqlx::query("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_all(&t.app.db)
+        .await
+        .unwrap();
+    assert_eq!(paths.len(), 2);
+    for r in paths {
+        assert!(std::path::Path::new(r.get::<&str, _>("path")).exists());
+    }
+    assert!(!t
+        .req("GET", &format!("/libraries/{}", t.library), None)
+        .await
+        .1["lifecycle"]["cleanup_errors"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // Explicit test repair, then advance only this fixture's retry deadline.
+    tokio::fs::write(&path, b"motion-original").await.unwrap();
+    sqlx::query("UPDATE assets SET purge_retry_at=0 WHERE id=?")
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    lifecycle_ticks(&t, 1).await;
+    assert_eq!(
+        sqlx::query_scalar::<i64>(
+            "SELECT count(*) FROM resources WHERE asset_id=? AND status='expired'"
+        )
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn automatic_retention_catches_up_on_worker_start_without_library_deletion() {
+    let t = Test::new().await;
+    let asset = t.store(b"ordinary-trash-expiry").await;
+    t.req("DELETE", &format!("/assets/{asset}"), None).await;
+    sqlx::query("UPDATE assets SET deleted_at=? WHERE id=?")
+        .bind(photos::now() - 31 * 86400)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    let worker = tokio::spawn(photos::libraries::worker(t.app.clone()));
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if sqlx::query_scalar::<Option<i64>>("SELECT purged_at FROM assets WHERE id=?")
+                .bind(&asset)
+                .fetch_one(&t.app.db)
+                .await
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let _ = worker.await;
+    result.unwrap();
+    assert_eq!(
+        t.req("GET", "/libraries", None).await.1[0]["state"],
+        "active"
+    );
+}
+
+#[tokio::test]
+async fn lifecycle_does_not_block_readiness_or_browsing_behind_its_write_gate() {
+    let t = Test::new().await;
+    let _gate = t.app.lifecycle.write().await;
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        t.req("GET", "/ready", None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.0, StatusCode::OK);
+    assert_eq!(t.req("GET", "/libraries", None).await.0, StatusCode::OK);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_retention_preserves_symlink_targets_and_reports_the_conflict() {
+    let t = Test::new().await;
+    let asset = t.store(b"symlink-preservation").await;
+    let path: String = sqlx::query_scalar("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    let outside = t._temp.path().join("unrelated-file");
+    tokio::fs::write(&outside, b"symlink-preservation")
+        .await
+        .unwrap();
+    tokio::fs::remove_file(&path).await.unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    t.req("DELETE", &format!("/assets/{asset}"), None).await;
+    sqlx::query("UPDATE assets SET deleted_at=? WHERE id=?")
+        .bind(photos::now() - 31 * 86400)
+        .bind(&asset)
+        .execute(&t.app.db)
+        .await
+        .unwrap();
+    assert!(photos::libraries::tick(&t.app).await.is_err());
+    assert_eq!(
+        tokio::fs::read(outside).await.unwrap(),
+        b"symlink-preservation"
+    );
+    assert!(std::path::Path::new(&path).is_symlink());
+    assert!(
+        sqlx::query_scalar::<Option<String>>("SELECT purge_error FROM assets WHERE id=?")
+            .bind(&asset)
+            .fetch_one(&t.app.db)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
 async fn external_source(t: &Test) -> (std::path::PathBuf, String) {
     let root = t._temp.path().join("external");
     tokio::fs::create_dir_all(root.join("nested/deeper"))
@@ -2209,6 +3137,69 @@ async fn full_cli_backup_restores_verified_originals_to_new_paths() {
         .await
         .unwrap();
     assert_eq!(tokio::fs::read(path).await.unwrap(), b"precious original");
+}
+
+#[tokio::test]
+async fn snapshot_restore_preserves_pending_library_deletion_without_touching_original_library() {
+    let t = Test::new().await;
+    let asset = t.store(b"library-operation-snapshot").await;
+    t.req(
+        "POST",
+        &format!("/libraries/{}/deletion", t.library),
+        Some(json!({"mode":"delete"})),
+    )
+    .await;
+    let snapshot = t._temp.path().join("pending-library-snapshot");
+    photos::backup::create(&t.app, &snapshot, true)
+        .await
+        .unwrap();
+    let mut config = (*t.app.config).clone();
+    config.database_schema = format!("restore_{}", photos::id().replace('-', ""));
+    config.data = t._temp.path().join("restored-state");
+    config.originals = t._temp.path().join("restored-originals");
+    config.cache = t._temp.path().join("restored-cache");
+    let restored = App::open(config).await.unwrap();
+    photos::backup::restore(&restored, &snapshot).await.unwrap();
+    for _ in 0..3 {
+        photos::libraries::tick(&restored).await.unwrap();
+    }
+    let state: Option<i64> = sqlx::query_scalar("SELECT deleted_at FROM assets WHERE id=?")
+        .bind(&asset)
+        .fetch_one(&restored.db)
+        .await
+        .unwrap();
+    assert!(state.is_some());
+    let original: Option<i64> = sqlx::query_scalar("SELECT deleted_at FROM assets WHERE id=?")
+        .bind(&asset)
+        .fetch_one(&t.app.db)
+        .await
+        .unwrap();
+    assert!(original.is_none());
+    assert_eq!(
+        request(
+            &restored,
+            "POST",
+            &format!("/libraries/{}/deletion/cancel", t.library),
+            Some(&t.token),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for _ in 0..3 {
+        photos::libraries::tick(&restored).await.unwrap();
+    }
+    let path: String = sqlx::query_scalar("SELECT path FROM resources WHERE asset_id=?")
+        .bind(&asset)
+        .fetch_one(&restored.db)
+        .await
+        .unwrap();
+    assert!(std::path::Path::new(&path).starts_with(&restored.config.originals));
+    assert_eq!(
+        tokio::fs::read(path).await.unwrap(),
+        b"library-operation-snapshot"
+    );
 }
 
 #[tokio::test]

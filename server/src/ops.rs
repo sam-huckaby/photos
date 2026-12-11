@@ -42,7 +42,7 @@ pub async fn report(app: &App) -> anyhow::Result<Value> {
     .fetch_one(&app.db)
     .await?;
     let pending_upload_bytes:i64=db::query_scalar("SELECT COALESCE(sum(u.offset),0)::bigint FROM uploads u JOIN resources r ON r.id=u.resource_id WHERE r.status='pending'").fetch_one(&app.db).await?;
-    let sources = db::query("SELECT id FROM library_sources")
+    let sources = db::query("SELECT id FROM library_sources WHERE NOT retired")
         .fetch_all(&app.db)
         .await?;
     use sqlx::Row;
@@ -66,15 +66,29 @@ pub async fn report(app: &App) -> anyhow::Result<Value> {
     let low_space = data_free.is_none_or(|n| n < app.config.reserve_bytes)
         || originals_free.is_none_or(|n| n < app.config.reserve_bytes);
     let failed = media_failed + visual_failed + ingest_failed + move_failed;
+    let lifecycle = db::query("SELECT checked_at,error FROM lifecycle_health WHERE id=1")
+        .fetch_optional(&app.db)
+        .await?;
+    let lifecycle_error = lifecycle
+        .as_ref()
+        .and_then(|r| r.get::<Option<String>, _>("error"));
+    let library_failed:i64=db::query_scalar("SELECT count(*) FROM library_operations WHERE error IS NOT NULL AND state NOT IN ('done','cancelled')").fetch_one(&app.db).await?;
+    let purge_failed: i64 = db::query_scalar(
+        "SELECT count(*) FROM assets WHERE purge_error IS NOT NULL AND purged_at IS NULL",
+    )
+    .fetch_one(&app.db)
+    .await?;
     let visual_cooling_down = app.visual.cooling_down();
     Ok(
-        json!({"ok":originals && !low_space && missing==0 && failed==0 && stale==0 && !visual_cooling_down && cache_used<app.config.cache_limit_bytes,
+        json!({"ok":originals && !low_space && missing==0 && failed==0 && library_failed==0 && purge_failed==0 && lifecycle_error.is_none() && stale==0 && !visual_cooling_down && cache_used<app.config.cache_limit_bytes,
         "checked_at":now(),"originals_available":originals,"unavailable_sources":missing,
         "data_free_bytes":data_free,"originals_free_bytes":originals_free,"low_space":low_space,
         "cache_used_bytes":cache_used,"cache_limit_bytes":app.config.cache_limit_bytes,
         "failed_jobs":{"media":media_failed,"visual":visual_failed,"ingest":ingest_failed,"moves":move_failed},
         "stale_visual_jobs":stale,"pending_upload_bytes":pending_upload_bytes,
         "visual_worker_cooling_down":visual_cooling_down,
+        "library_lifecycle":{"failed_operations":library_failed,"failed_permanent_deletions":purge_failed,"cleanup_error":lifecycle_error,
+            "last_checked_at":lifecycle.and_then(|r|r.get::<Option<i64>,_>("checked_at"))},
         "last_full_snapshot_at":last,"independent_backup_verified":false,
         "database_filesystem_free_bytes":null}),
     )

@@ -141,7 +141,16 @@ No DNS, nginx, tunnel, firewall, server deployment, signing, or publication is p
 photos retention --execute
 ```
 
-Explicitly expires originals and previews for assets trashed more than thirty days ago and renditions superseded more than thirty days ago. Shared uploaded blobs are removed only when no other verified resource references them. Tombstones/catalog records remain. Newer trash is not touched.
+Managed Trash is now cleaned automatically after 30 days by a bounded server
+worker, including startup catch-up. Indexed Trash is **manual-only** through
+the owner-authorized web Trash action. See [library deletion](library-deletion.md)
+for transfer, cancellation, recovery, and rollout eligibility review.
+
+The offline command above processes a bounded batch of expired managed Trash
+and managed renditions superseded more than thirty days ago. Repeat it for a
+large backlog. Automatic Trash cleanup does not broaden that historical-version
+policy to active photos. Shared paths remain while another nonexpired reference
+needs them; catalog tombstones remain. Newer Trash is not touched.
 
 Abandoned pending uploads are not automatically garbage-collected yet. Monitor their disk use and review them manually; never remove files belonging to active sessions blindly.
 

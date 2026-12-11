@@ -131,7 +131,7 @@ pub async fn collect(app: &App, destination: &Path) -> anyhow::Result<Vec<Tree>>
         unfinished == 0,
         "Recover unfinished indexed Trash/Restore operations before taking a backup"
     );
-    let rows = db::query("SELECT id FROM library_sources ORDER BY id")
+    let rows = db::query("SELECT id FROM library_sources WHERE NOT retired ORDER BY id")
         .fetch_all(&app.db)
         .await?;
     let mut trees = vec![];

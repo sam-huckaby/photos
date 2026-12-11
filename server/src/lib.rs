@@ -6,6 +6,7 @@ pub mod db;
 pub mod exports;
 pub mod geo;
 pub mod importer;
+pub mod libraries;
 pub mod media;
 pub mod ops;
 pub mod source_backup;
@@ -47,6 +48,7 @@ pub struct App {
     pub db: PgPool,
     pub config: Arc<Config>,
     pub writes: Arc<Mutex<()>>,
+    pub lifecycle: Arc<tokio::sync::RwLock<()>>,
     pub cache_writes: Arc<Mutex<()>>,
     pub ingest_writes: Arc<Mutex<()>>,
     pub reservations: Arc<std::sync::Mutex<std::collections::HashMap<u64, u64>>>,
@@ -101,7 +103,7 @@ impl IntoResponse for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl App {
-    pub async fn open(config: Config) -> anyhow::Result<Self> {
+    pub async fn open(mut config: Config) -> anyhow::Result<Self> {
         if let Some(visual) = &config.visual {
             anyhow::ensure!(
                 (1..=4).contains(&visual.threads),
@@ -135,6 +137,11 @@ impl App {
         } else {
             tokio::fs::create_dir_all(&config.originals).await?;
         }
+        // Store canonical approved roots so resource paths and later safety checks
+        // agree even on systems where /var is an alias for /private/var.
+        config.data = config.data.canonicalize()?;
+        config.cache = config.cache.canonicalize()?;
+        config.originals = config.originals.canonicalize()?;
         anyhow::ensure!(
             !config.database_schema.is_empty()
                 && config.database_schema.len() <= 60
@@ -184,6 +191,7 @@ impl App {
             db,
             config: Arc::new(config),
             writes: Arc::new(Mutex::new(())),
+            lifecycle: Arc::new(tokio::sync::RwLock::new(())),
             cache_writes: Arc::new(Mutex::new(())),
             ingest_writes: Arc::new(Mutex::new(())),
             reservations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),

@@ -2,6 +2,36 @@
 
 This is a **local macOS development validation**, not a production certification.
 
+## Library lifecycle and automatic managed Trash — December 11, 2026
+
+- Implemented owner-only transfer/delete, durable library states and operation-
+  scoped cancellation, manual indexed Trash emptying, and automatic 30-day
+  managed Trash cleanup. Transfers preserve absolute paths and checksums;
+  permanent deletion journals unlink intent and protects shared references.
+- Validated with disposable PostgreSQL databases/schemas and copied/generated
+  media: **63 system integration tests**, **6 Rust unit tests**, **103 Python
+  tooling tests**, **1 web unit test**, and **17 Chrome E2E tests** passed.
+  Actual CLIP integration/browser tests were skipped; the private media acceptance
+  test was not rerun. This feature does not establish real-filesystem power-loss
+  safety, phone backup reliability or independent/off-site recovery.
+- Browser coverage includes the delete choices, dismissing without action,
+  upload, persisted Deleting state after reload, cancellation and transfer to a
+  newly created library. Existing gallery/source-ingestion checks passed too.
+  The ingestion close/reopen test now waits for server acceptance of the durable
+  job before closing, rather than potentially cancelling an unacknowledged POST.
+- The upload test exposed a pre-existing CSP/WASM mismatch. Allowed bundled
+  WebAssembly compilation (`wasm-unsafe-eval`) for the existing hash-wasm upload
+  dependency, without enabling JavaScript `unsafe-eval`.
+- Rust formatting, strict all-target Clippy, web build and release build passed.
+  Existing non-fatal SQLite fixture warnings, web chunk-size warning and local
+  rust-objcopy/libLLVM stripping warning remain.
+- Migration 6 needs Ubuntu copied-library acceptance before real adoption.
+  `make deploy-preview` reports pre-existing eligible managed Trash using only
+  old-schema columns. Review before deployment: automatic cleanup applies to
+  ordinary managed Trash too, while backups/snapshots remain untouched.
+- No project publication, server deployment, real-library deletion, system timer
+  installation or changes to unrelated applications were performed.
+
 ## Ubuntu procfs/service-profile follow-up — December 11, 2026
 
 - The operator reported ffprobe/bwrap working as `photos` outside systemd.

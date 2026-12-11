@@ -224,8 +224,8 @@ test('Trash notice, date toggle, thumbnails, viewer preview and restore', async 
       await page.request.delete(`/api/v1/assets/${photo.id}`, { headers })
     }
     await page.locator('.sidebar').getByRole('button', { name: 'Trash', exact: true }).click()
-    await expect(page.locator('.trash-notice')).toContainText('restored for 30 days')
-    await expect(page.locator('.trash-notice')).toContainText('permanently deleted during cleanup')
+    await expect(page.locator('.trash-notice')).toContainText('permanently deleted automatically after 30 days')
+    await expect(page.locator('.trash-notice')).toContainText('until you explicitly empty indexed Trash')
     await expect(page.getByRole('button', { name: 'Deleted date', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.locator('.count')).toHaveText('2 items')
     await expect(page.locator('.date-heading h2')).toHaveCount(1)
@@ -574,7 +574,11 @@ test('create a joint library, index in place after closing the page, and trash/r
   await expect(page.getByText('Feel free to close this window and come back later.', { exact: false })).toBeVisible()
   expect(await readFile(`${root}/one.jpg`)).toEqual(original)
   const progressUrl = page.url()
+  // Close after the server has accepted the durable job, not while navigation
+  // can still cancel the browser's unacknowledged POST.
+  const accepted = page.waitForResponse(response => /\/ingests\/[^/]+\/start$/.test(response.url()) && response.request().method() === 'POST' && response.ok())
   await page.getByRole('button', { name: 'Start indexing', exact: true }).click()
+  await accepted
   await page.close()
   const returned = await context.newPage()
   await returned.goto(progressUrl)
@@ -600,7 +604,7 @@ test('create a joint library, index in place after closing the page, and trash/r
   await expect(access(`${root}/one.jpg`)).rejects.toThrow()
   await returned.locator('.sidebar').getByRole('button', { name: 'Trash', exact: true }).click()
   await expect(returned.locator('.count')).toHaveText('1 items')
-  await expect(returned.locator('.trash-notice')).toContainText('kept until you manually empty it')
+  await expect(returned.locator('.trash-notice')).toContainText('until you explicitly empty indexed Trash')
   await returned.locator('.select-photo').first().click()
   await returned.getByRole('button', { name: 'Restore', exact: true }).click()
   await expect(returned.locator('.count')).toHaveText('0 items')

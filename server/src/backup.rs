@@ -35,13 +35,28 @@ const TABLES: &[&str] = &[
     "indexed_paths",
     "source_operations",
     "source_moves",
+    "library_operations",
+    "library_operation_assets",
+    "resource_purges",
+    "indexed_purge_requests",
+    "lifecycle_health",
 ];
 pub async fn create(
     app: &App,
     destination: &Path,
     include_originals: bool,
 ) -> anyhow::Result<Value> {
-    let external: i64 = db::query_scalar("SELECT count(*) FROM library_sources")
+    let purging: i64 = db::query_scalar("SELECT count(*) FROM assets WHERE file_state='purging'")
+        .fetch_one(&app.db)
+        .await?;
+    let intents: i64 = db::query_scalar("SELECT count(*) FROM resource_purges")
+        .fetch_one(&app.db)
+        .await?;
+    anyhow::ensure!(
+        purging == 0 && intents == 0,
+        "Finish interrupted permanent deletion before taking a snapshot"
+    );
+    let external: i64 = db::query_scalar("SELECT count(*) FROM library_sources WHERE NOT retired")
         .fetch_one(&app.db)
         .await?;
     anyhow::ensure!(
