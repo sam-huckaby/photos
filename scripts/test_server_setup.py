@@ -21,11 +21,11 @@ def load(name, filename):
     return module
 
 
-client = load("pilot_client", "setup-server-pilot.py")
-installer = load("pilot_installer", "server-pilot-install.py")
+client = load("setup_client", "setup-server.py")
+installer = load("setup_installer", "server-install.py")
 
 
-class ServerPilotTests(unittest.TestCase):
+class ServerSetupTests(unittest.TestCase):
     def fixture(self, root):
         media = root / "demo-media"
         media.mkdir()
@@ -43,7 +43,7 @@ class ServerPilotTests(unittest.TestCase):
         return media, manifest, bundle
 
     def test_plan_does_not_connect_or_create_bundle(self):
-        with patch.object(sys, "argv", ["setup-server-pilot.py", "test-server"]), \
+        with patch.object(sys, "argv", ["setup-server.py", "test-server"]), \
                 patch.object(client, "fixture_manifest", return_value={"files": [{}] * 37, "bytes": 123}), \
                 patch.object(client, "create_bundle") as bundle, \
                 patch.object(client.subprocess, "run") as run, \
@@ -54,7 +54,7 @@ class ServerPilotTests(unittest.TestCase):
             self.assertIn("PLAN ONLY", output.getvalue())
 
     def test_cancel_before_any_connection(self):
-        with patch.object(sys, "argv", ["setup-server-pilot.py", "test-server", "--execute"]), \
+        with patch.object(sys, "argv", ["setup-server.py", "test-server", "--execute"]), \
                 patch.object(client, "fixture_manifest", return_value={"files": [{}] * 37, "bytes": 123}), \
                 patch.object(sys.stdin, "isatty", return_value=True), \
                 patch("builtins.input", return_value="no"), \
@@ -179,7 +179,7 @@ class ServerPilotTests(unittest.TestCase):
             pilot.mkdir()
             user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
             state = {"id": "a" * 24}
-            with patch.object(installer, "PILOT", pilot), patch.object(installer, "save_state"):
+            with patch.object(installer, "STORAGE", pilot), patch.object(installer, "save_state"):
                 installer.copy_media(bundle, manifest, state, user, 0)
                 installer.copy_media(bundle, manifest, state, user, 0)
                 for file in manifest["files"]:
@@ -192,7 +192,7 @@ class ServerPilotTests(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), b"user edits")
             other = root / "no-space"
             other.mkdir()
-            with patch.object(installer, "PILOT", other), \
+            with patch.object(installer, "STORAGE", other), \
                     patch.object(installer.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
                 with self.assertRaises(installer.Refused):
                     installer.copy_media(bundle, manifest, {"id": "b" * 24}, user, 1)
@@ -201,10 +201,10 @@ class ServerPilotTests(unittest.TestCase):
     def test_account_creation_uses_valid_gecos_and_preserves_setup_id(self):
         state = {"id": "d3081e4bd371d5a6f44d60cb"}
         user = SimpleNamespace(pw_uid=999, pw_gid=999,
-                               pw_gecos="photos-pilot-setup-" + state["id"],
+                               pw_gecos="photos-setup-" + state["id"],
                                pw_shell="/usr/sbin/nologin")
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(installer, "PILOT", Path(temporary)), \
+                patch.object(installer, "STORAGE", Path(temporary)), \
                 patch.object(installer.pwd, "getpwnam", side_effect=[KeyError("photos"), user]), \
                 patch.object(installer, "run") as run, \
                 patch.object(installer.os, "chown"):
@@ -215,15 +215,15 @@ class ServerPilotTests(unittest.TestCase):
             for forbidden in (":", "\n", "\r"):
                 self.assertNotIn(forbidden, comment)
             self.assertEqual(installer.MARKER + state["id"],
-                             "photos-pilot-setup:" + state["id"])
+                             "photos-setup:" + state["id"])
 
     def test_account_resume_accepts_only_matching_nonroot_nologin_account(self):
         state = {"id": "a" * 24}
         expected = dict(pw_uid=999, pw_gid=999,
-                        pw_gecos="photos-pilot-setup-" + state["id"],
+                        pw_gecos="photos-setup-" + state["id"],
                         pw_shell="/usr/sbin/nologin")
         with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(installer, "PILOT", Path(temporary)), \
+                patch.object(installer, "STORAGE", Path(temporary)), \
                 patch.object(installer, "run") as run, \
                 patch.object(installer.os, "chown"):
             user = SimpleNamespace(**expected)
@@ -252,12 +252,12 @@ class ServerPilotTests(unittest.TestCase):
     def check_cluster_configuration(self, existing):
         state = {"id": "a" * 24}
         main_row = "18 main 5432 online postgres /var/lib/postgresql/18/main\n"
-        pilot_row = "18 photos_pilot 55432 down postgres /var/lib/postgresql/18/photos_pilot\n"
+        pilot_row = "18 photos 55432 down postgres /var/lib/postgresql/18/photos\n"
         with tempfile.TemporaryDirectory() as temporary:
-            config = Path(temporary).resolve() / "photos_pilot"
+            config = Path(temporary).resolve() / "photos"
             if existing:
                 config.mkdir()
-                (config / "photos-pilot-setup-id").write_text(state["id"] + "\n")
+                (config / "photos-setup-id").write_text(state["id"] + "\n")
                 (config / "postgresql.conf").write_text("listen_addresses = 127.0.0.1\n")
             queries = 0
 
@@ -299,7 +299,7 @@ class ServerPilotTests(unittest.TestCase):
             for cmd in commands:
                 self.assertNotIn("pg_dropcluster", cmd)
                 if cmd[0] in ("pg_conftool", "pg_ctlcluster", "pg_createcluster"):
-                    self.assertEqual(cmd[1:3], ["18", "photos_pilot"])
+                    self.assertEqual(cmd[1:3], ["18", "photos"])
 
     def test_fresh_cluster_quotes_config_and_initializes_utf8(self):
         self.check_cluster_configuration(existing=False)
@@ -347,7 +347,7 @@ class ServerPilotTests(unittest.TestCase):
         self.check_cluster_configuration(existing=True)
 
     def test_database_explicit_utf8_from_template0_and_existing_encoding_guard(self):
-        for existing in ("", "photos_pilot|SQL_ASCII|photos-pilot-setup:" + "a" * 24):
+        for existing in ("", "photos|SQL_ASCII|photos-setup:" + "a" * 24):
             with self.subTest(existing=bool(existing)), tempfile.TemporaryDirectory() as temporary:
                 state = {"id": "a" * 24, "reserve_bytes": 1024}
 
@@ -394,14 +394,14 @@ class ServerPilotTests(unittest.TestCase):
                     client.digest(bundle), client.digest(client.INSTALLER)]
             result = subprocess.run(args, input=bundle.read_bytes(), capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
-            stage = Path(json.loads(result.stdout.decode().removeprefix("PHOTOS_PILOT_STAGE "))["path"])
+            stage = Path(json.loads(result.stdout.decode().removeprefix("PHOTOS_SETUP_STAGE "))["path"])
             self.assertTrue(stage.is_relative_to(home))
             self.assertEqual(client.digest(stage / "bundle.tar"), client.digest(bundle))
-            self.assertEqual((stage / "install-pilot.py").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((stage / "install-server.py").stat().st_mode & 0o777, 0o600)
             args[-2] = "0" * 64
             failed = subprocess.run(args, input=bundle.read_bytes(), capture_output=True, env=env)
             self.assertNotEqual(failed.returncode, 0)
-            self.assertNotIn(b"PHOTOS_PILOT_STAGE", failed.stdout)
+            self.assertNotIn(b"PHOTOS_SETUP_STAGE", failed.stdout)
 
 
 if __name__ == "__main__":

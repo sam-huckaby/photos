@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("pilot_deployment", Path(__file__).with_name("deploy-server-pilot.py"))
+spec = importlib.util.spec_from_file_location("photos_deployment", Path(__file__).with_name("deploy-server.py"))
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 SOCKETS = ["80", "[::]:80", "443", "[::]:443"]
@@ -75,27 +75,27 @@ class ServerDeploymentTests(unittest.TestCase):
             config = Path(temporary) / "deploy.json"
             config.write_text(json.dumps(EXAMPLE))
             config.chmod(0o600)
-            with patch.object(sys, "argv", ["deploy-server-pilot.py", "--config", str(config)]), \
+            with patch.object(sys, "argv", ["deploy-server.py", "--config", str(config)]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 deploy.main()
             self.assertEqual(deploy.CONFIG, EXAMPLE)
             config.chmod(0o644)
-            with patch.object(sys, "argv", ["deploy-server-pilot.py", "--config", str(config)]):
+            with patch.object(sys, "argv", ["deploy-server.py", "--config", str(config)]):
                 with self.assertRaises(deploy.Refused):
                     deploy.main()
             config.chmod(0o600)
-            with patch.object(sys, "argv", ["deploy-server-pilot.py", "--config", str(config), *FLAGS]):
+            with patch.object(sys, "argv", ["deploy-server.py", "--config", str(config), *FLAGS]):
                 with self.assertRaises(deploy.Refused):
                     deploy.main()
             config.write_text('{"hostname":"one.example.com","hostname":"two.example.com"}')
-            with patch.object(sys, "argv", ["deploy-server-pilot.py", "--config", str(config)]):
+            with patch.object(sys, "argv", ["deploy-server.py", "--config", str(config)]):
                 with self.assertRaises(deploy.Refused):
                     deploy.main()
         self.assertFalse(deploy.release_tool().allowed("deploy/server-config.local.json"))
         self.assertTrue(deploy.release_tool().allowed("deploy/server-config.example.json"))
 
     def test_first_inspection_without_settings_refuses_before_reading_nginx(self):
-        with patch.object(sys, "argv", ["deploy-server-pilot.py", "inspect-nginx"]), \
+        with patch.object(sys, "argv", ["deploy-server.py", "inspect-nginx"]), \
                 patch.object(deploy, "nginx_inventory") as inventory, \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(deploy.Refused):
@@ -110,7 +110,7 @@ class ServerDeploymentTests(unittest.TestCase):
             setup = {"id": "a" * 24}
             (prefix / "deployment-owner.json").write_text(json.dumps({"setup_id": setup["id"]}))
             state_file = root / "deployment.json"
-            state = {"format": "photos-pilot-deployment-v1", "setup_id": setup["id"],
+            state = {"format": "photos-deployment-v1", "setup_id": setup["id"],
                      "release": "photos-" + "b" * 20, "routing_version": 4,
                      "access_sha256": "c" * 64, "nginx_listeners": SOCKETS,
                      "deployment_config": EXAMPLE}
@@ -128,7 +128,7 @@ class ServerDeploymentTests(unittest.TestCase):
     def test_default_and_unconfirmed_actions_are_local_plan_only(self):
         for action in ([], ["install"], ["start"], ["enable-proxy"]):
             with self.subTest(action=action), \
-                    patch.object(sys, "argv", ["deploy-server-pilot.py", *action]), \
+                    patch.object(sys, "argv", ["deploy-server.py", *action]), \
                     patch.object(deploy, "prerequisites") as prerequisites, \
                     patch.object(deploy.subprocess, "run") as run, \
                     contextlib.redirect_stdout(io.StringIO()) as output:
@@ -138,7 +138,7 @@ class ServerDeploymentTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_cancel_does_not_create_deployment_or_run_mutations(self):
-        with patch.object(sys, "argv", ["deploy-server-pilot.py", "install", "--execute", *FLAGS]), \
+        with patch.object(sys, "argv", ["deploy-server.py", "install", "--execute", *FLAGS]), \
                 patch.object(deploy, "prerequisites", return_value=({}, None)), \
                 patch.object(sys.stdin, "isatty", return_value=True), \
                 patch("builtins.input", return_value="no"), \
@@ -178,7 +178,7 @@ class ServerDeploymentTests(unittest.TestCase):
         for effective in (
             "include /etc/nginx/sites-enabled/*;\ninclude /etc/nginx/sites-available/*;",
             "include /etc/nginx/sites-enabled/*;\ninclude /etc/nginx/*/*.conf;",
-            "include /etc/nginx/sites-enabled/*;\ninclude sites-available/photos-pilot.conf;",
+            "include /etc/nginx/sites-enabled/*;\ninclude sites-available/photos.conf;",
             "include $dynamic/*.conf;",
         ):
             with self.subTest(effective=effective), \
@@ -213,7 +213,7 @@ http {
 
     def test_inspect_nginx_is_read_only_and_needs_no_release_or_database(self):
         effective = "server { listen 80; listen [::]:80; }"
-        with patch.object(sys, "argv", ["deploy-server-pilot.py", "inspect-nginx", *FLAGS]), \
+        with patch.object(sys, "argv", ["deploy-server.py", "inspect-nginx", *FLAGS]), \
                 patch.object(deploy.platform, "system", return_value="Linux"), \
                 patch.object(deploy.os, "geteuid", return_value=0), \
                 patch.object(deploy, "nginx_inventory", return_value=(effective, "baseline")), \
@@ -319,7 +319,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                 (pilot / "originals").mkdir()
                 if existing_data:
                     (pilot / "state/catalog").write_text("user work")
-                with patch.multiple(deploy, PILOT=pilot, PREFIX=root / "app", UNIT=root / "unit",
+                with patch.multiple(deploy, STORAGE=pilot, PREFIX=root / "app", UNIT=root / "unit",
                                     SITE=root / "site", ENABLED=root / "enabled", BOOTSTRAP=root / "bootstrap"), \
                         patch.object(deploy, "safe_directory"), \
                         patch.object(deploy, "database_query", return_value="1") as query, \
@@ -341,7 +341,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                 deploy.new_file(path, "replace")
             result = subprocess.CompletedProcess(["tool"], 1, "private stdout", "private stderr")
             with patch.object(deploy, "DIAGNOSTICS", True), \
-                    patch.object(deploy, "PILOT", root), \
+                    patch.object(deploy, "STORAGE", root), \
                     patch.object(deploy.subprocess, "run", return_value=result):
                 with self.assertRaises(deploy.Refused) as error:
                     deploy.run(["tool"])
@@ -356,10 +356,10 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
             deploy.transient(Path("/opt/test-release"), ["/opt/test-release/bin/photos", "doctor"])
             argv = run.call_args.args[0]
             self.assertIn("systemd-run", argv)
-            self.assertTrue(any(a.startswith("--unit=photos-pilot-task-") for a in argv))
+            self.assertTrue(any(a.startswith("--unit=photos-task-") for a in argv))
             for prop in deploy.PROPERTIES:
                 self.assertIn("--property=" + prop, argv)
-            self.assertIn("--property=EnvironmentFile=/etc/photos-pilot.env", argv)
+            self.assertIn("--property=EnvironmentFile=/etc/photos.env", argv)
             self.assertNotIn("shell", argv)
 
     @contextlib.contextmanager
@@ -454,7 +454,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
             with self.controls(root, state) as (run, _, _, _):
                 deploy.control("start", state, False)
                 self.assertTrue(state["boot_enabled"])
-                self.assertEqual(run.call_args.args[0], ["systemctl", "enable", "photos-pilot.service"])
+                self.assertEqual(run.call_args.args[0], ["systemctl", "enable", "photos.service"])
             with self.controls(root, state) as (run, _, _, _), \
                     patch.object(deploy, "wait_ready", side_effect=deploy.Refused("unhealthy")):
                 with self.assertRaises(deploy.Refused):
@@ -471,7 +471,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                 self.assertFalse(any("stop" in call.args[0] for call in run.call_args_list))
             with self.controls(root, state) as (run, _, _, _):
                 deploy.control("stop", state, False)
-                self.assertEqual(run.call_args.args[0], ["systemctl", "stop", "photos-pilot.service"])
+                self.assertEqual(run.call_args.args[0], ["systemctl", "stop", "photos.service"])
 
     def test_proxy_withdrawal_refuses_foreign_link(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -497,7 +497,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                 with self.controls(root, state) as (run, _, _, _), \
                         patch.object(deploy, "BOOTSTRAP", bootstrap), \
                         patch.object(deploy, "environment", return_value={
-                            "PHOTOS_DATABASE_URL": "postgresql://photos_pilot:private-password@127.0.0.1:55432/photos_pilot"}):
+                            "PHOTOS_DATABASE_URL": "postgresql://photos:private-password@127.0.0.1:55432/photos"}):
                     original = run.side_effect
 
                     def query(argv, **kwargs):
@@ -519,7 +519,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                         self.assertEqual(bootstrap.with_name("bootstrap.env.disabled").read_text(),
                                          "PHOTOS_BOOTSTRAP_TOKEN=private-token\n")
                         self.assertTrue(state["bootstrap_disabled"])
-                        self.assertEqual(run.call_args.args[0], ["systemctl", "restart", "photos-pilot.service"])
+                        self.assertEqual(run.call_args.args[0], ["systemctl", "restart", "photos.service"])
 
     def test_install_sequence_uses_only_disposable_paths_and_never_starts_or_reloads(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -549,7 +549,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
                     return "not-found"
                 return "inactive" if "--property=ActiveState" in argv else ""
 
-            with patch.multiple(deploy, PILOT=pilot, PREFIX=prefix, UNIT=unit, SITE=site,
+            with patch.multiple(deploy, STORAGE=pilot, PREFIX=prefix, UNIT=unit, SITE=site,
                                 BOOTSTRAP=bootstrap, STATE=state_file), \
                     patch.object(deploy, "checked_release", return_value=info), \
                     patch.object(deploy, "environment", return_value={"PHOTOS_RESERVE_BYTES": "1"}), \

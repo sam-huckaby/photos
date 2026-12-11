@@ -1,26 +1,31 @@
-# First Photos application deployment (Ubuntu pilot only)
+# First Photos application deployment (Ubuntu)
 
 Target: **your passed-in hostname**. Preparation does not connect to or deploy
 anything on the server. The database/demo bootstrap must already be complete.
 The script is a **server-side** tool, not another Mac SSH launcher.
 
+All infrastructure uses permanent `photos` names from the start. Only the
+sample source/library is called `demo`. There is no later promotion/rename step.
+If you already completed the historical bootstrap under old names, run the
+[one-time transition](server-layout-transition.md) **before installation**.
+
 ## Safety boundary
 
-`scripts/deploy-server-pilot.py` prints a plan unless you select an action and
+`scripts/deploy-server.py` prints a plan unless you select an action and
 pass `--execute`. Every mutation requires its own typed confirmation. The
-read-only `check` action needs sudo to inspect the protected pilot configuration.
+read-only `check` action needs sudo to inspect the protected Photos configuration.
 
 Only Photos-specific resources are created:
 
-- `/opt/photos-pilot/` — root-owned, verified, versioned Linux release and guarded
+- `/opt/photos/` — root-owned, verified, versioned Linux release and guarded
   `current` link. An existing prefix is refused, not adopted.
-- `/var/lib/photos-pilot/deployment.json`, lock, local initial snapshot and
+- `/var/lib/photos/deployment.json`, lock, local initial snapshot and
   runtime/cache/managed-storage initialization.
-- `/etc/photos-pilot-bootstrap.env` — root-only first-account token.
-- `/etc/systemd/system/photos-pilot.service` — service account `photos`, 2 GiB
+- `/etc/photos-bootstrap.env` — root-only first-account token.
+- `/etc/systemd/system/photos.service` — service account `photos`, 2 GiB
   memory cap, CPUQuota 150%, lower CPU/I/O priority, fail-closed parser wrappers.
-- `/etc/nginx/sites-available/photos-pilot.conf` — initially disabled.
-- Later, only `/etc/nginx/sites-enabled/zz-photos-pilot.conf`.
+- `/etc/nginx/sites-available/photos.conf` — initially disabled.
+- Later, only `/etc/nginx/sites-enabled/zz-photos.conf`.
 
 **No package installs/upgrades, PostgreSQL server/role/cluster configuration changes, global nginx settings,
 existing virtual hosts, tunnel edits, broad chowns, cleanup or real-media scans.**
@@ -34,7 +39,7 @@ The route matches the existing apps:
 ```text
 verified private LAN/VPN route: photos.example.com (example only)
   -> existing nginx HTTPS listener 443 (HTTP 80 redirects to HTTPS)
-  -> sites-available/photos-pilot.conf, server_name <your hostname>
+  -> sites-available/photos.conf, server_name <your hostname>
   -> HTTP Photos 127.0.0.1:18088
 ```
 
@@ -67,7 +72,7 @@ Do not run concurrently with nginx/systemd/package administration. The script
 checks occupied ports, hostname/zone/path/unit collisions and an effective-nginx
 configuration hash and selected existing HTTP sockets, but it cannot lock out an unrelated administrator. A changed
 baseline causes refusal, not restoration of somebody else's configuration.
-First install also requires empty pilot state/originals and no existing `photos`
+First install also requires empty Photos state/originals and no existing `photos`
 application schema (checked with a read-only query in the dedicated database).
 It refuses rather than adopting a catalog or migrating another running setup.
 
@@ -138,8 +143,8 @@ supported and require the IPv6 HTTPS socket. Values are validated against
 config/command injection. Do not mix `--config` with individual arguments.
 
 ```sh
-python3 scripts/deploy-server-pilot.py
-sudo python3 -I scripts/deploy-server-pilot.py inspect-nginx --config deploy/server-config.local.json
+python3 scripts/deploy-server.py
+sudo python3 -I scripts/deploy-server.py inspect-nginx --config deploy/server-config.local.json
 ```
 
 Inspection tests nginx, reads its effective configuration and validates the
@@ -148,8 +153,8 @@ not the full config or credentials. It makes no file/service/database changes.
 The IPv4+IPv6 HTTP/HTTPS sockets are defaults, but must already exist:
 
 ```sh
-sudo python3 -I scripts/deploy-server-pilot.py check --release "$PWD" --config deploy/server-config.local.json
-sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --config deploy/server-config.local.json --execute
+sudo python3 -I scripts/deploy-server.py check --release "$PWD" --config deploy/server-config.local.json
+sudo python3 -I scripts/deploy-server.py install --release "$PWD" --config deploy/server-config.local.json --execute
 ```
 
 Do not reuse the old HTTP-only `NGINX_LISTEN` shell array. To deliberately omit
@@ -157,13 +162,13 @@ IPv6, specify both `--nginx-listen 80 --nginx-listen 443`; the helper still
 requires matching existing HTTP/TLS listeners. Complex listener options or
 stream/mail configurations require manual review.
 
-The `zz-photos-pilot.conf` enabled-link name sorts after the normal Home/Music
+The `zz-photos.conf` enabled-link name sorts after the normal existing site
 entries. Preflight must prove a current explicit default or a matching direct
 listener in an earlier, already-included site. Otherwise it refuses rather
 than silently changing an implicit default host. No other symlink is renamed.
 
 The normalized settings are saved in root-private server state at
-`/var/lib/photos-pilot/deployment.json`, outside Git. Later commands and
+`/var/lib/photos/deployment.json`, outside Git. Later commands and
 `install --resume` reuse them without needing the original JSON. If you pass
 values again, they must match exactly; changes require operator review, not
 silent reconfiguration. Preserve the deployment state.
@@ -171,7 +176,7 @@ silent reconfiguration. Preserve the deployment state.
 Installation stages and re-verifies the release; runs actual FFmpeg/ffprobe
 version, JPEG probe and decode smoke tests using transient Photos-only units
 with the service's restrictions; initializes the empty managed-storage marker;
-runs offline `doctor`/schema migrations in the isolated pilot database; takes
+runs offline `doctor`/schema migrations in the isolated Photos database; takes
 an initial full **local** snapshot; and uses the existing snapshot/schema-guarded
 activator. Only then does it install the service and disabled nginx site.
 
@@ -181,7 +186,7 @@ unsandboxed parsing. Review a narrow policy adjustment separately if needed.
 These smoke tests do not establish complete HEIC/video fidelity, syscall/network
 isolation acceptance, independent backups or production readiness.
 
-The initial snapshot is under `/var/lib/photos-pilot/deploy-snapshots/`.
+The initial snapshot is under `/var/lib/photos/deploy-snapshots/`.
 It is an activation safeguard on the same disk, **not independent protection**.
 No fixture indexing occurs automatically.
 
@@ -190,10 +195,10 @@ No fixture indexing occurs automatically.
 Use the installed script for subsequent actions:
 
 ```sh
-sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py start --execute
+sudo python3 -I /opt/photos/current/scripts/deploy-server.py start --execute
 ```
 
-The script starts **only** `photos-pilot.service`, checks readiness, then enables
+The script starts **only** `photos.service`, checks readiness, then enables
 that service at boot so it recovers after reboot, like the other apps. A failed
 startup/readiness check does not newly enable it at boot.
 
@@ -206,7 +211,7 @@ ssh -N -L 127.0.0.1:18088:127.0.0.1:18088 user@your-server
 Open `http://127.0.0.1:18088`. Retrieve the first-account token on the server:
 
 ```sh
-sudo cat /etc/photos-pilot-bootstrap.env
+sudo cat /etc/photos-bootstrap.env
 ```
 
 Use only its value in the bootstrap form. This is an intentional one-time
@@ -215,15 +220,15 @@ The remote connection is protected by SSH; the browser connection is local.
 After creating the administrator:
 
 ```sh
-sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py finish-bootstrap --execute
+sudo python3 -I /opt/photos/current/scripts/deploy-server.py finish-bootstrap --execute
 ```
 
 This verifies an administrator exists in the dedicated database, moves the token
 out of the runtime filename (retaining a private `.disabled` file), and restarts
 **only Photos** so the token leaves its process environment.
 
-Once logged in, create a private pilot library and use Sources to select
-`/var/lib/photos-pilot/demo-media`: scan, review, then explicitly index it.
+Once logged in, create a private demo library and use Sources to select
+`/var/lib/photos/demo-media`: scan, review, then explicitly index it.
 Only these copies are allowlisted; no real-library folder is enabled.
 
 ## 4. Enable the normal subdomain site, separately
@@ -231,7 +236,7 @@ Only these copies are allowlisted; no real-library folder is enabled.
 After reviewing private ingress/HTTPS policy:
 
 ```sh
-sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py enable-proxy --confirm-private-ingress --execute
+sudo python3 -I /opt/photos/current/scripts/deploy-server.py enable-proxy --confirm-private-ingress --execute
 ```
 
 It refuses if nginx's baseline or selected listeners changed, an enabled link
@@ -257,7 +262,7 @@ separate `enable-boot` action remains available for an explicit re-enable.
 
 Failures do not trigger database resets, shared config restoration or broad
 deletion. Command failures after confirmation save mode-600 root-owned
-`deployment-error-*.txt` diagnostics under `/var/lib/photos-pilot/`; the exact
+`deployment-error-*.txt` diagnostics under `/var/lib/photos/`; the exact
 path is printed. Inspect locally before sharing: captured output may contain
 sensitive details. Timeout/interruption may leave a command/unit running;
 inspect it before retrying.
@@ -265,7 +270,7 @@ inspect it before retrying.
 For a matching incomplete install only, rerun from the original build directory:
 
 ```sh
-sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --execute --resume
+sudo python3 -I scripts/deploy-server.py install --release "$PWD" --execute --resume
 ```
 
 Resume must use the same selected listeners (adjust the example above to your
@@ -279,8 +284,8 @@ using earlier hardcoded, extra-listener or HTTP-only designs are refused, not si
 To withdraw only Photos:
 
 ```sh
-sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py disable-proxy --execute
-sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py stop --execute
+sudo python3 -I /opt/photos/current/scripts/deploy-server.py disable-proxy --execute
+sudo python3 -I /opt/photos/current/scripts/deploy-server.py stop --execute
 ```
 
 `disable-proxy` requires the exact recorded link, tests nginx and reloads it.
@@ -288,12 +293,12 @@ If a reload/readiness check fails, inspect Photos-specific state and nginx
 status; live routing may differ from disk configuration. No unrelated file is
 restored automatically. `stop` retains all data, credentials, snapshots,
 releases and PostgreSQL. Since `start` enables boot startup, separately review disabling
-only `photos-pilot.service`. Tunnel-route removal is also a separate operation.
+only `photos.service`. Tunnel-route removal is also a separate operation.
 
 Before real-library adoption, complete the independent restore, codec/security,
 resource and exFAT acceptance gates in [server-handoff.md](server-handoff.md).
 
-This remains the first-install pilot layout: fixed Photos service/database
+This remains a first-install helper: fixed Photos service/database
 names and paths, plus the completed database/demo bootstrap prerequisite. Making
 connection values portable does not turn it into a general production installer.
 Removing private values now does not remove them from existing Git history or

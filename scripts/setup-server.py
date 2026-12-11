@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare only demo copies + an isolated Ubuntu PostgreSQL/pgvector pilot.
+"""Prepare demo copies + an isolated Ubuntu Photos PostgreSQL/pgvector database.
 
 Default: local plan only. --execute requires typed confirmation, SSH and sudo.
 No nginx/tunnel/Photos service changes. Nothing reads /mnt/Media.
@@ -20,8 +20,8 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MEDIA = ROOT / "demo-media"
-INSTALLER = ROOT / "scripts/server-pilot-install.py"
-OUTPUT = ROOT / "data/server-pilot"
+INSTALLER = ROOT / "scripts/server-install.py"
+OUTPUT = ROOT / "data/server-setup"
 ALLOWED = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".mp4", ".mov"}
 
 spec = importlib.util.spec_from_file_location("inventory", ROOT / "scripts/server-inventory.py")
@@ -35,7 +35,7 @@ import hashlib,json,os,shutil,sys,tarfile,tempfile
 from pathlib import Path
 size=int(sys.argv[1]); expected=sys.argv[2]; installer_hash=sys.argv[3]
 assert 0<size<1100*1024**2
-base=Path.home()/".cache/photos-pilot-setup"
+base=Path.home()/".cache/photos-setup"
 base.mkdir(mode=0o700,parents=True,exist_ok=True)
 assert base.resolve()==base and base.stat().st_uid==os.getuid() and not base.stat().st_mode&0o077
 assert shutil.disk_usage(base).free>size+1024**3
@@ -54,14 +54,14 @@ assert digest.hexdigest()==expected
 with tarfile.open(archive,"r") as bundle:
  members=bundle.getmembers()
  assert len(members)==len({m.name for m in members}) and all(m.isfile() for m in members)
- member=bundle.getmember("install-pilot.py")
+ member=bundle.getmember("install-server.py")
  assert member.size<256*1024
  content=bundle.extractfile(member).read()
  assert hashlib.sha256(content).hexdigest()==installer_hash
- with (stage/"install-pilot.py").open("xb") as output:
+ with (stage/"install-server.py").open("xb") as output:
   output.write(content);output.flush();os.fsync(output.fileno())
- os.chmod(stage/"install-pilot.py",0o600)
-print("PHOTOS_PILOT_STAGE "+json.dumps({"path":str(stage)}),flush=True)
+ os.chmod(stage/"install-server.py",0o600)
+print("PHOTOS_SETUP_STAGE "+json.dumps({"path":str(stage)}),flush=True)
 '''
 
 
@@ -89,11 +89,11 @@ def fixture_manifest(directory=MEDIA):
     total = sum(file["size"] for file in entries)
     if len(entries) != 37 or not 0 < total <= 1024**3:
         raise ValueError("Expected the 37 existing private demo fixtures (at most 1 GiB)")
-    return {"format": "photos-pilot-fixtures-v1", "bytes": total, "files": entries}
+    return {"format": "photos-demo-fixtures-v1", "bytes": total, "files": entries}
 
 
 def create_bundle(manifest, directory=MEDIA, installer=INSTALLER, output=None):
-    output = output or OUTPUT / ("pilot-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    output = output or OUTPUT / ("setup-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                                 + "-" + secrets.token_hex(3) + ".tar")
     if not output.resolve().is_relative_to((ROOT / "data").resolve()):
         raise ValueError("Private bundles must stay under ignored data/")
@@ -103,7 +103,7 @@ def create_bundle(manifest, directory=MEDIA, installer=INSTALLER, output=None):
     with open(output, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
         with tarfile.open(fileobj=stream, mode="w") as archive:
             for name, data in [("manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode()),
-                               ("install-pilot.py", installer.read_bytes())]:
+                               ("install-server.py", installer.read_bytes())]:
                 member = tarfile.TarInfo(name)
                 member.size = len(data)
                 member.mode = 0o600
@@ -142,14 +142,14 @@ def main():
     if not 1 <= args.reserve_gib <= 1024:
         parser.error("Reserve must be 1–1024 GiB")
     manifest = fixture_manifest()
-    print(f"Pilot plan: {len(manifest['files'])} demo files, {manifest['bytes']/1024**2:.1f} MiB")
-    print("Server destination: /var/lib/photos-pilot/demo-media (ext4 required)")
-    print("Create a dedicated nologin photos account and private pilot state/cache/originals directories.")
+    print(f"Photos setup plan: {len(manifest['files'])} demo files, {manifest['bytes']/1024**2:.1f} MiB")
+    print("Server destination: /var/lib/photos/demo-media (ext4 required)")
+    print("Create a dedicated nologin photos account and private state/cache/originals directories.")
     print("Install PostgreSQL 18 + matching pgvector from configured Ubuntu repositories only.")
     print("Refresh apt indexes, but refuse package upgrade/removal plans and never add repositories.")
-    print("Create only the marked 18/photos_pilot cluster, loopback port 55432, and photos_pilot role/database.")
+    print("Create only the marked 18/photos cluster, loopback port 55432, and photos role/database.")
     print("PostgreSQL packages may also create/start their standard default main cluster; existing clusters are never stopped or reconfigured.")
-    print("Keep generated credentials root-only in /etc/photos-pilot.env; never print/download the password.")
+    print("Keep generated credentials root-only in /etc/photos.env; never print/download the password.")
     print("No changes to /mnt/Media, nginx, tunnel routes, or a Photos systemd service.")
     print(f"Ext4 free-space reserve: {args.reserve_gib} GiB. Resume requested: {args.resume}")
     if not args.execute:
@@ -157,7 +157,7 @@ def main():
         return 0
     if not sys.stdin.isatty():
         parser.error("--execute requires an interactive terminal for confirmation/SSH/sudo")
-    phrase = "RESUME PHOTOS PILOT" if args.resume else "SET UP PHOTOS PILOT"
+    phrase = "RESUME PHOTOS SETUP" if args.resume else "SET UP PHOTOS"
     if input(f"\nType {phrase} to proceed: ").strip() != phrase:
         print("Cancelled. No connection made.")
         return 0
@@ -171,14 +171,14 @@ def main():
                                 text=False, timeout=1800)
     if result.returncode != 0:
         raise RuntimeError("Upload failed. No privileged installer was run; private staging may remain")
-    stages = [line[len("PHOTOS_PILOT_STAGE "):] for line in result.stdout.decode().splitlines()
-              if line.startswith("PHOTOS_PILOT_STAGE ")]
+    stages = [line[len("PHOTOS_SETUP_STAGE "):] for line in result.stdout.decode().splitlines()
+              if line.startswith("PHOTOS_SETUP_STAGE ")]
     if len(stages) != 1:
         raise RuntimeError("No unambiguous staging receipt; installer was not run")
     stage = json.loads(stages[0])["path"]
     if not stage.startswith("/") or any(part in (".", "..") for part in Path(stage).parts):
         raise ValueError("Unexpected remote staging path")
-    command = ["sudo", "--", "/usr/bin/python3", "-I", stage + "/install-pilot.py",
+    command = ["sudo", "--", "/usr/bin/python3", "-I", stage + "/install-server.py",
                "--bundle", stage + "/bundle.tar", "--sha256", checksum,
                "--reserve-gib", str(args.reserve_gib), "--execute"]
     if args.resume:
@@ -187,7 +187,7 @@ def main():
     # Inherit the terminal: sudo's password prompt must remain visible. Neither
     # password nor terminal transcript is captured in a report.
     installed = subprocess.run(ssh(host, args.port, shlex.join(command), tty=True))
-    receipt = {"format": "photos-pilot-client-receipt-v1", "host": host, "bundle": str(bundle),
+    receipt = {"format": "photos-setup-client-receipt-v1", "host": host, "bundle": str(bundle),
                "sha256": checksum, "remote_stage": stage, "installer_exit": installed.returncode,
                "complete": installed.returncode == 0, "credentials_downloaded": False}
     path = bundle.with_suffix(".receipt.json")
@@ -205,7 +205,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, EOFError) as error:
-        print("Pilot setup stopped: " + str(error), file=sys.stderr)
+        print("Photos setup stopped: " + str(error), file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         print("\nCancelled. If the remote installer had begun, review its saved setup state; no automatic rollback was attempted.", file=sys.stderr)

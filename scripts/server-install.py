@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Privileged Ubuntu pilot preparation. Invoked by setup-server-pilot.py.
+"""Privileged Ubuntu Photos preparation. Invoked by setup-server.py.
 
 Never run automatically on the development Mac. No nginx, tunnel, Photos
 service, real-media adoption, broad upgrades, cluster deletion or password resets.
@@ -24,18 +24,18 @@ import time
 
 PACKAGES = ("postgresql-18", "postgresql-client-18", "postgresql-18-pgvector")
 VERSION = "18"
-CLUSTER = "photos_pilot"
-DATABASE = "photos_pilot"
-ROLE = "photos_pilot"
+CLUSTER = "photos"
+DATABASE = "photos"
+ROLE = "photos"
 PORT = 55432
-PILOT = Path("/var/lib/photos-pilot")
-ENV_FILE = Path("/etc/photos-pilot.env")
-CLUSTER_CONFIG = Path("/etc/postgresql/18/photos_pilot")
+STORAGE = Path("/var/lib/photos")
+ENV_FILE = Path("/etc/photos.env")
+CLUSTER_CONFIG = Path("/etc/postgresql/18/photos")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
-MARKER = "photos-pilot-setup:"
+MARKER = "photos-setup:"
 # GECOS comments cannot contain ':' (the /etc/passwd field delimiter).
 # Keep the database/env marker unchanged for existing setup state.
-ACCOUNT_MARKER = "photos-pilot-setup-"
+ACCOUNT_MARKER = "photos-setup-"
 
 
 class Refused(Exception):
@@ -66,15 +66,15 @@ def inspect_bundle(bundle, expected):
         names = [m.name for m in members]
         require(len(names) == len(set(names)) and all(m.isfile() for m in members),
                 "Bundle must contain only unique regular files")
-        require("manifest.json" in names and "install-pilot.py" in names, "Incomplete bundle")
+        require("manifest.json" in names and "install-server.py" in names, "Incomplete bundle")
         member = archive.getmember("manifest.json")
         require(member.size <= 1024 * 1024, "Manifest too large")
         manifest_bytes = archive.extractfile(member).read()
         manifest = json.loads(manifest_bytes)
-        require(manifest.get("format") == "photos-pilot-fixtures-v1", "Unsupported fixture format")
+        require(manifest.get("format") == "photos-demo-fixtures-v1", "Unsupported fixture format")
         files = manifest["files"]
         require(isinstance(files, list) and len(files) == 37, "Expected exactly the 37 private demo fixtures")
-        expected_names = {"manifest.json", "install-pilot.py"}
+        expected_names = {"manifest.json", "install-server.py"}
         total = 0
         for file in files:
             relative(file["path"])
@@ -114,7 +114,7 @@ def checked_ext4(path):
         ancestor = ancestor.parent
     require(ancestor.resolve() == ancestor and ancestor.is_dir(), "Use canonical existing destination parents")
     filesystem = run(["findmnt", "-rn", "-T", str(ancestor), "-o", "FSTYPE"], quiet=True)
-    require(filesystem == "ext4", "Pilot and PostgreSQL storage must be ext4; /mnt/Media is not used")
+    require(filesystem == "ext4", "Photos and PostgreSQL storage must be ext4; /mnt/Media is not used")
     return ancestor
 
 
@@ -142,10 +142,10 @@ def private_root_file(path):
 
 
 def save_state(state):
-    temporary = PILOT / (".setup-state-" + secrets.token_hex(8))
+    temporary = STORAGE / (".setup-state-" + secrets.token_hex(8))
     new_private(temporary, json.dumps(state, indent=2) + "\n")
-    temporary.replace(PILOT / "setup-state.json")
-    sync_dir(PILOT)
+    temporary.replace(STORAGE / "setup-state.json")
+    sync_dir(STORAGE)
 
 
 def apt_plan_has_changes(text):
@@ -197,19 +197,19 @@ def write_cluster_config(path):
     # its input would instead double-escape the quotes. Write only our six
     # fixed settings directly as PostgreSQL config syntax.
     require(path.is_file() and not path.is_symlink() and path.resolve() == path,
-            "Pilot config must be a canonical regular file")
+            "Photos config must be a canonical regular file")
     info = path.stat()
     lines = []
     for line in path.read_text().splitlines(keepends=True):
-        if line.rstrip("\r\n") == "# Photos pilot bootstrap settings":
+        if line.rstrip("\r\n") == "# Photos bootstrap settings":
             continue
         if any(re.match(r"^\s*" + key + r"(?:\s*=|\s+)", line) for key in CLUSTER_SETTINGS):
             continue
         lines.append(line)
     text = "".join(lines).rstrip("\n") + "\n"
-    text += "# Photos pilot bootstrap settings\n"
+    text += "# Photos bootstrap settings\n"
     text += "".join(f"{key} = {value}\n" for key, value in CLUSTER_SETTINGS.items())
-    temporary = path.with_name(".photos-pilot-config-" + secrets.token_hex(8))
+    temporary = path.with_name(".photos-config-" + secrets.token_hex(8))
     new_private(temporary, text)
     os.chown(temporary, info.st_uid, info.st_gid)
     temporary.chmod(stat.S_IMODE(info.st_mode))
@@ -221,36 +221,36 @@ def create_cluster(state):
     rows = cluster_rows(run(["pg_lsclusters", "--no-header"], quiet=True))
     ours = [row for row in rows if row[:2] == [VERSION, CLUSTER]]
     require(not any(row[2] == str(PORT) and row[:2] != [VERSION, CLUSTER] for row in rows),
-            "Pilot PostgreSQL port is assigned to another cluster")
-    marker = CLUSTER_CONFIG / "photos-pilot-setup-id"
+            "Photos PostgreSQL port is assigned to another cluster")
+    marker = CLUSTER_CONFIG / "photos-setup-id"
     if ours:
-        require(marker.is_file() and not marker.is_symlink(), "Existing pilot cluster is unmarked")
+        require(marker.is_file() and not marker.is_symlink(), "Existing Photos cluster is unmarked")
         private_root_file(marker)
         require(marker.read_text().strip() == state["id"],
-                "Existing pilot cluster has no matching ownership marker; it will not be adopted or modified")
-        require(ours[0][2] == str(PORT), "Pilot cluster port changed; review manually")
+                "Existing Photos cluster has no matching ownership marker; it will not be adopted or modified")
+        require(ours[0][2] == str(PORT), "Photos cluster port changed; review manually")
     else:
-        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos_pilot").exists(),
+        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos").exists(),
                 "Existing cluster directories will not be overwritten")
         checked_ext4(Path("/var/lib/postgresql"))
         run(["pg_createcluster", VERSION, CLUSTER, "--port", str(PORT), "--start-conf=auto",
-             "--datadir", "/var/lib/postgresql/18/photos_pilot", "--socketdir", "/var/run/postgresql",
+             "--datadir", "/var/lib/postgresql/18/photos", "--socketdir", "/var/run/postgresql",
              "--", "--auth-local=peer", "--auth-host=scram-sha-256",
              "--locale=C", "--encoding=UTF8"], timeout=180)
         new_private(marker, state["id"] + "\n")
     rows = cluster_rows(run(["pg_lsclusters", "--no-header"], quiet=True))
     ours = next(row for row in rows if row[:2] == [VERSION, CLUSTER])
-    require(len(ours) == 6 and ours[4] == "postgres" and ours[5] == "/var/lib/postgresql/18/photos_pilot",
-            "Pilot cluster owner/data directory changed; review manually")
+    require(len(ours) == 6 and ours[4] == "postgres" and ours[5] == "/var/lib/postgresql/18/photos",
+            "Photos cluster owner/data directory changed; review manually")
     checked_ext4(Path(ours[5]))
-    # Only this newly-created, marked pilot cluster is configured or started.
+    # Only this newly-created, marked Photos cluster is configured or started.
     write_cluster_config(CLUSTER_CONFIG / "postgresql.conf")
     # Parse the entire config without starting a server; catch syntax errors
     # before handing control to systemd.
     require(run(["runuser", "-u", "postgres", "--", str(PG_BIN / "postgres"),
                  "-D", ours[5], "-c", "config_file=" + str(CLUSTER_CONFIG / "postgresql.conf"),
                  "-C", "listen_addresses"], quiet=True) == "127.0.0.1",
-            "Pilot configuration parse/loopback check failed")
+            "Photos configuration parse/loopback check failed")
     rows = cluster_rows(run(["pg_lsclusters", "--no-header"], quiet=True))
     ours = next(row for row in rows if row[:2] == [VERSION, CLUSTER])
     if ours[3].split(",")[0] != "online":
@@ -283,9 +283,9 @@ def configure_database(state):
     if ENV_FILE.exists() or ENV_FILE.is_symlink():
         private_root_file(ENV_FILE)
         lines = ENV_FILE.read_text().splitlines()
-        require(lines and lines[0] == "# " + marker, "Existing pilot environment file will not be overwritten")
-        match = re.search(r"^PHOTOS_DATABASE_URL=postgresql://photos_pilot:([A-Za-z0-9_-]+)@127\.0\.0\.1:55432/photos_pilot\?sslmode=disable$", "\n".join(lines), re.M)
-        require(match is not None, "Pilot database configuration changed; review manually")
+        require(lines and lines[0] == "# " + marker, "Existing Photos environment file will not be overwritten")
+        match = re.search(r"^PHOTOS_DATABASE_URL=postgresql://photos:([A-Za-z0-9_-]+)@127\.0\.0\.1:55432/photos\?sslmode=disable$", "\n".join(lines), re.M)
+        require(match is not None, "Photos database configuration changed; review manually")
         password = match[1]
     else:
         password = secrets.token_urlsafe(32)
@@ -293,8 +293,8 @@ def configure_database(state):
                    f"PHOTOS_DATABASE_URL=postgresql://{ROLE}:{password}@127.0.0.1:{PORT}/{DATABASE}?sslmode=disable\n"
                    "PHOTOS_DATABASE_SCHEMA=photos\n"
                    f"PHOTOS_PG_BIN={PG_BIN}\n"
-                   f"PHOTOS_DATA={PILOT}/state\nPHOTOS_CACHE={PILOT}/cache\n"
-                   f"PHOTOS_ORIGINALS={PILOT}/originals\nPHOTOS_INGEST_ROOTS={PILOT}/demo-media\n"
+                   f"PHOTOS_DATA={STORAGE}/state\nPHOTOS_CACHE={STORAGE}/cache\n"
+                   f"PHOTOS_ORIGINALS={STORAGE}/originals\nPHOTOS_INGEST_ROOTS={STORAGE}/demo-media\n"
                    f"PHOTOS_REQUIRE_MARKER=true\nPHOTOS_RESERVE_BYTES={state['reserve_bytes']}\n"
                    "PHOTOS_CACHE_LIMIT_BYTES=10737418240\n")
         new_private(ENV_FILE, content)
@@ -308,25 +308,25 @@ def configure_database(state):
     database = psql(f"SELECT pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||COALESCE(shobj_description(oid,'pg_database'),'') FROM pg_database WHERE datname='{DATABASE}';")
     if database:
         require(database == f"{ROLE}|UTF8|{marker}",
-                "Existing pilot database ownership/marker/UTF8 encoding differs; it will not be adopted or recreated")
+                "Existing Photos database ownership/marker/UTF8 encoding differs; it will not be adopted or recreated")
     else:
         # Older bootstrap versions initialized SQL_ASCII templates. Do not
         # destroy/reinitialize that cluster: template0 supports explicit UTF8.
         psql(f"CREATE DATABASE {DATABASE} OWNER {ROLE} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';")
         psql(f"COMMENT ON DATABASE {DATABASE} IS '{marker}';")
-    require(psql("SHOW server_encoding;", DATABASE) == "UTF8", "Pilot database must use UTF8")
+    require(psql("SHOW server_encoding;", DATABASE) == "UTF8", "Photos database must use UTF8")
     # The restricted app role cannot install privileged extensions itself.
     psql("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;", DATABASE)
     require(psql("SELECT count(*) FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' AND n.nspname='public';", DATABASE) == "1",
             "pgvector verification failed")
     require(psql("SELECT '[1,0]'::public.vector <=> '[1,0]'::public.vector;", DATABASE) == "0",
             "pgvector cosine-distance smoke test failed")
-    require(psql("SHOW listen_addresses;") == "127.0.0.1", "Pilot database is not loopback-only")
+    require(psql("SHOW listen_addresses;") == "127.0.0.1", "Photos database is not loopback-only")
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "PGPASSWORD": password,
            "PGCONNECT_TIMEOUT": "5", "PGSSLMODE": "disable"}
     require(run([str(PG_BIN / "psql"), "-X", "-w", "-A", "-t", "-h", "127.0.0.1",
                  "-p", str(PORT), "-U", ROLE, "-d", DATABASE, "-c", "SELECT 1;"],
-                env=env, quiet=True) == "1", "Pilot credential verification failed; no password was changed on an existing role")
+                env=env, quiet=True) == "1", "Photos credential verification failed; no password was changed on an existing role")
     state["database_ready"] = True
     save_state(state)
 
@@ -338,17 +338,17 @@ def account(state):
                 and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin"),
                 "Existing photos account will not be adopted or modified")
     except KeyError:
-        run(["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(PILOT),
+        run(["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(STORAGE),
              "--shell", "/usr/sbin/nologin", "--comment", ACCOUNT_MARKER + state["id"], "photos"])
         user = pwd.getpwnam("photos")
-    os.chown(PILOT, 0, user.pw_gid)
-    PILOT.chmod(0o750)
+    os.chown(STORAGE, 0, user.pw_gid)
+    STORAGE.chmod(0o750)
     return user
 
 
 def copy_media(bundle, manifest, state, user, reserve):
-    destination = PILOT / "demo-media"
-    pending = PILOT / (".demo-media-" + state["id"])
+    destination = STORAGE / "demo-media"
+    pending = STORAGE / (".demo-media-" + state["id"])
     require(not destination.is_symlink() and not pending.is_symlink(), "Symlinked media roots refused")
     if destination.exists():
         require(state.get("media_complete"), "Unmarked existing demo-media directory refused")
@@ -368,7 +368,7 @@ def copy_media(bundle, manifest, state, user, reserve):
             if target.exists():
                 require(sha256(target) == file["sha256"], "Existing fixture differs; no overwrite performed")
                 continue
-            require(shutil.disk_usage(PILOT).free > reserve + file["size"], "Free-space reserve reached")
+            require(shutil.disk_usage(STORAGE).free > reserve + file["size"], "Free-space reserve reached")
             temporary = target.with_name(target.name + ".partial-" + state["id"])
             # Only an owned partial, beneath a private root-owned staging dir,
             # may be replaced on explicit --resume. Final files are never replaced.
@@ -395,7 +395,7 @@ def copy_media(bundle, manifest, state, user, reserve):
     os.chown(pending, user.pw_uid, user.pw_gid)
     pending.chmod(0o700)
     pending.rename(destination)
-    sync_dir(PILOT)
+    sync_dir(STORAGE)
     state["media_complete"] = True
     save_state(state)
     verify_media(destination, manifest, user)
@@ -424,38 +424,38 @@ def execute(bundle, expected, resume, reserve_gib):
     require(sys.platform == "linux" and os.geteuid() == 0, "Run on Ubuntu via explicit sudo, not on the Mac")
     require('ID=ubuntu' in Path("/etc/os-release").read_text().splitlines(), "This installer supports Ubuntu Server only")
     manifest, manifest_hash = inspect_bundle(bundle, expected)
-    ancestor = checked_ext4(PILOT)
+    ancestor = checked_ext4(STORAGE)
     checked_ext4(Path("/var/lib/postgresql"))
     reserve = reserve_gib * 1024**3
     require(shutil.disk_usage(ancestor).free > reserve + manifest["bytes"] * 2 + 3 * 1024**3,
-            "Insufficient ext4 space for pilot, packages and reserve")
-    state_path = PILOT / "setup-state.json"
-    if PILOT.exists():
-        require(resume and PILOT.resolve() == PILOT and state_path.is_file(),
-                "Pilot directory already exists; only a marked explicit --resume is permitted")
-        require(PILOT.stat().st_uid == 0 and not PILOT.stat().st_mode & 0o022,
-                "Pilot setup directory must be root-owned and not group/world writable")
+            "Insufficient ext4 space for Photos, packages and reserve")
+    state_path = STORAGE / "setup-state.json"
+    if STORAGE.exists():
+        require(resume and STORAGE.resolve() == STORAGE and state_path.is_file(),
+                "Photos directory already exists; only a marked explicit --resume is permitted")
+        require(STORAGE.stat().st_uid == 0 and not STORAGE.stat().st_mode & 0o022,
+                "Photos setup directory must be root-owned and not group/world writable")
         private_root_file(state_path)
         state = json.loads(state_path.read_text())
-        require(state.get("format") == "photos-pilot-setup-v1" and state.get("manifest_sha256") == manifest_hash,
+        require(state.get("format") == "photos-setup-v1" and state.get("manifest_sha256") == manifest_hash,
                 "Existing setup does not match these fixtures")
         require(re.fullmatch("[a-f0-9]{24}", state.get("id", "")) is not None, "Invalid saved setup state")
         require(not state.get("completed_at"), "Setup is already complete; do not reuse bootstrap to change a deployed installation")
     else:
-        require(not resume and not ENV_FILE.exists() and not ENV_FILE.is_symlink(), "Unexpected existing pilot configuration")
+        require(not resume and not ENV_FILE.exists() and not ENV_FILE.is_symlink(), "Unexpected existing Photos configuration")
         try:
             pwd.getpwnam("photos")
         except KeyError:
             pass
         else:
             raise Refused("The photos account already exists; no account will be adopted")
-        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos_pilot").exists(),
-                "Pilot cluster path already exists")
-        PILOT.mkdir(mode=0o700)
-        state = {"format": "photos-pilot-setup-v1", "id": secrets.token_hex(12), "reserve_bytes": reserve,
+        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos").exists(),
+                "Photos cluster path already exists")
+        STORAGE.mkdir(mode=0o700)
+        state = {"format": "photos-setup-v1", "id": secrets.token_hex(12), "reserve_bytes": reserve,
                  "manifest_sha256": manifest_hash, "started_at": int(time.time())}
         save_state(state)
-    fd = os.open(PILOT / "setup.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(STORAGE / "setup.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Re-read after locking: another setup may have finished since preflight.
@@ -473,24 +473,24 @@ def execute(bundle, expected, resume, reserve_gib):
         create_cluster(state)
         configure_database(state)
         for name in ("state", "cache", "originals"):
-            directory = PILOT / name
+            directory = STORAGE / name
             if not directory.exists():
                 directory.mkdir(mode=0o700)
                 os.chown(directory, user.pw_uid, user.pw_gid)
             require(directory.is_dir() and not directory.is_symlink() and directory.stat().st_uid == user.pw_uid,
-                    "Existing pilot runtime directory has unexpected ownership")
+                    "Existing Photos runtime directory has unexpected ownership")
         # The real managed-storage marker is intentionally created by the Photos
         # CLI during the later application deployment, not by this installer.
         state["completed_at"] = int(time.time())
         save_state(state)
         summary = {"complete": True, "demo_files": len(manifest["files"]), "demo_bytes": manifest["bytes"],
-                   "demo_directory": str(PILOT / "demo-media"), "database": DATABASE, "role": ROLE,
+                   "demo_directory": str(STORAGE / "demo-media"), "database": DATABASE, "role": ROLE,
                    "cluster": VERSION + "/" + CLUSTER, "host": "127.0.0.1", "port": PORT,
                    "credentials_file": str(ENV_FILE), "photos_service_installed": False,
                    "nginx_or_tunnel_changed": False, "real_media_changed": False}
         summary["other_clusters_untouched"] = [row[:4] for row in cluster_rows(run(["pg_lsclusters", "--no-header"], quiet=True))
                                                if row[:2] != [VERSION, CLUSTER]]
-        print("PHOTOS_PILOT_RESULT " + json.dumps(summary), flush=True)
+        print("PHOTOS_SETUP_RESULT " + json.dumps(summary), flush=True)
 
 
 def main():
@@ -511,6 +511,6 @@ if __name__ == "__main__":
         main()
     except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, Refused) else type(error).__name__
-        print("Pilot setup stopped safely: " + message, file=sys.stderr)
+        print("Photos setup stopped safely: " + message, file=sys.stderr)
         print("No automatic rollback/deletion was attempted. Inspect the private setup state; use --resume only for a matching marked setup. Interrupted cluster/database creation may require manual review.", file=sys.stderr)
         sys.exit(1)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""First Ubuntu pilot deployment only. Plan by default; never connects via SSH.
+"""First Ubuntu Photos deployment. Plan by default; never connects via SSH.
 
 No apt, tunnel edits, shared nginx edits, PostgreSQL administration, upgrades,
 real-library indexing or automatic cleanup. Run after building a Linux release.
@@ -28,27 +28,27 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-PREFIX = Path("/opt/photos-pilot")
-PILOT = Path("/var/lib/photos-pilot")
-ENV = Path("/etc/photos-pilot.env")
-BOOTSTRAP = Path("/etc/photos-pilot-bootstrap.env")
-UNIT = Path("/etc/systemd/system/photos-pilot.service")
-SITE = Path("/etc/nginx/sites-available/photos-pilot.conf")
-ENABLED = Path("/etc/nginx/sites-enabled/zz-photos-pilot.conf")
-STATE = PILOT / "deployment.json"
+PREFIX = Path("/opt/photos")
+STORAGE = Path("/var/lib/photos")
+ENV = Path("/etc/photos.env")
+BOOTSTRAP = Path("/etc/photos-bootstrap.env")
+UNIT = Path("/etc/systemd/system/photos.service")
+SITE = Path("/etc/nginx/sites-available/photos.conf")
+ENABLED = Path("/etc/nginx/sites-enabled/zz-photos.conf")
+STATE = STORAGE / "deployment.json"
 HOST = ACCESS = CERT = KEY = LAN = None
 ALLOWED_CIDRS = []
 CONFIG = None
 NGINX_SOCKETS = ["80", "[::]:80", "443", "[::]:443"]
 APP_PORT = 18088
-SERVICE = "photos-pilot.service"
+SERVICE = "photos.service"
 DIAGNOSTICS = False
 PROPERTIES = [
     "User=photos", "Group=photos", "UMask=0077", "NoNewPrivileges=true",
     "PrivateTmp=true", "ProtectSystem=strict", "ProtectHome=true",
     "PrivateDevices=true", "ProtectKernelTunables=true", "ProtectKernelModules=true",
     "ProtectControlGroups=true", "RestrictSUIDSGID=true", "LockPersonality=true",
-    f"ReadWritePaths={PILOT}/state {PILOT}/cache {PILOT}/originals {PILOT}/demo-media {PILOT}/deploy-snapshots",
+    f"ReadWritePaths={STORAGE}/state {STORAGE}/cache {STORAGE}/originals {STORAGE}/demo-media {STORAGE}/deploy-snapshots",
     "Nice=10", "IOSchedulingClass=best-effort", "IOSchedulingPriority=7",
     "MemoryHigh=768M", "MemoryMax=2G", "CPUQuota=150%",
 ]
@@ -125,7 +125,7 @@ def run(argv, *, env=None, timeout=120, allowed=(0,)):
     if result.returncode not in allowed:
         detail = ""
         if DIAGNOSTICS:
-            report = PILOT / ("deployment-error-" + secrets.token_hex(8) + ".txt")
+            report = STORAGE / ("deployment-error-" + secrets.token_hex(8) + ".txt")
             new_file(report, result.stdout + "\n" + result.stderr)
             detail = f"; private diagnostic: {report} (review locally; may contain secrets)"
         raise Refused(f"{Path(argv[0]).name} failed{detail}")
@@ -174,12 +174,12 @@ def save(state):
 
 def service_text():
     properties = "\n".join(PROPERTIES)
-    return f"""# Photos pilot deployment v1; dedicated demo service only.
+    return f"""# Photos deployment v1.
 [Unit]
-Description=Photos copied-library pilot
-After=postgresql@18-photos_pilot.service
-Requires=postgresql@18-photos_pilot.service
-RequiresMountsFor={PILOT}
+Description=Photos
+After=postgresql@18-photos.service
+Requires=postgresql@18-photos.service
+RequiresMountsFor={STORAGE}
 
 [Service]
 Type=simple
@@ -315,8 +315,8 @@ def site_text(listeners):
     http = "\n".join("    listen " + value + ";" for value in selected if listener(value)[2] == 80)
     https = "\n".join("    listen " + value + " ssl;" for value in selected if listener(value)[2] == 443)
     # No trust of caller-supplied forwarded headers or shared real-IP changes.
-    return f"""# Photos pilot deployment v3. Existing HTTP/HTTPS sockets and private access.
-limit_req_zone $binary_remote_addr zone=photos_pilot_login:1m rate=5r/m;
+    return f"""# Photos deployment v3. Existing HTTP/HTTPS sockets and private access.
+limit_req_zone $binary_remote_addr zone=photos_login:1m rate=5r/m;
 server {{
 {http}
     server_name {HOST};
@@ -337,7 +337,7 @@ server {{
     error_log /dev/null;
     limit_req_status 429;
     location ~ ^/api/v1/auth/(login|bootstrap)$ {{
-        limit_req zone=photos_pilot_login burst=5 nodelay;
+        limit_req zone=photos_login burst=5 nodelay;
         proxy_pass http://127.0.0.1:{APP_PORT};
         proxy_set_header Host $host;
         proxy_http_version 1.1;
@@ -386,19 +386,19 @@ def environment():
         if not line or line.startswith("#"):
             continue
         key, value = line.split("=", 1)
-        require(key not in values, "Duplicate pilot environment key")
+        require(key not in values, "Duplicate Photos environment key")
         values[key] = value
     expected = {
         "PHOTOS_DATABASE_SCHEMA": "photos", "PHOTOS_PG_BIN": "/usr/lib/postgresql/18/bin",
-        "PHOTOS_DATA": str(PILOT / "state"), "PHOTOS_CACHE": str(PILOT / "cache"),
-        "PHOTOS_ORIGINALS": str(PILOT / "originals"),
-        "PHOTOS_INGEST_ROOTS": str(PILOT / "demo-media"), "PHOTOS_REQUIRE_MARKER": "true",
+        "PHOTOS_DATA": str(STORAGE / "state"), "PHOTOS_CACHE": str(STORAGE / "cache"),
+        "PHOTOS_ORIGINALS": str(STORAGE / "originals"),
+        "PHOTOS_INGEST_ROOTS": str(STORAGE / "demo-media"), "PHOTOS_REQUIRE_MARKER": "true",
     }
-    require(all(values.get(k) == v for k, v in expected.items()), "Pilot paths/schema changed; review manually")
+    require(all(values.get(k) == v for k, v in expected.items()), "Photos paths/schema changed; review manually")
     require(set(values) == set(expected) | {"PHOTOS_DATABASE_URL", "PHOTOS_RESERVE_BYTES", "PHOTOS_CACHE_LIMIT_BYTES"},
             "Unexpected environment keys (visual search must remain disabled)")
-    require(re.fullmatch(r"postgresql://photos_pilot:[A-Za-z0-9_-]+@127\.0\.0\.1:55432/photos_pilot\?sslmode=disable",
-                         values["PHOTOS_DATABASE_URL"]) is not None, "Not the isolated pilot database")
+    require(re.fullmatch(r"postgresql://photos:[A-Za-z0-9_-]+@127\.0\.0\.1:55432/photos\?sslmode=disable",
+                         values["PHOTOS_DATABASE_URL"]) is not None, "Not the isolated Photos database")
     require(all(values[k].isdigit() and int(values[k]) > 0 for k in
                 ("PHOTOS_RESERVE_BYTES", "PHOTOS_CACHE_LIMIT_BYTES")), "Invalid storage limits")
     return values
@@ -410,20 +410,21 @@ def database_query(statement):
     return run(["/usr/lib/postgresql/18/bin/psql", "-X", "-w", "-A", "-t",
                 "-v", "ON_ERROR_STOP=1", "-c", statement],
                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "PGHOST": "127.0.0.1",
-                    "PGPORT": "55432", "PGUSER": "photos_pilot", "PGDATABASE": "photos_pilot",
+                    "PGPORT": "55432", "PGUSER": "photos", "PGDATABASE": "photos",
                     "PGPASSWORD": urllib.parse.unquote(url.password), "PGSSLMODE": "disable",
                     "PGCONNECT_TIMEOUT": "5"})
 
 
 def prerequisites(*, runtime=True):
     require(platform.system() == "Linux" and os.geteuid() == 0, "Run on Ubuntu with sudo; plan is available on the Mac")
-    safe_directory(PILOT)
-    private_file(PILOT / "setup-state.json")
-    setup = json.loads((PILOT / "setup-state.json").read_text())
-    require(setup.get("completed_at") and re.fullmatch("[a-f0-9]{24}", setup.get("id", "")),
-            "Completed pilot bootstrap required")
+    safe_directory(STORAGE)
+    private_file(STORAGE / "setup-state.json")
+    setup = json.loads((STORAGE / "setup-state.json").read_text())
+    require(setup.get("format") == "photos-setup-v1" and setup.get("completed_at")
+            and re.fullmatch("[a-f0-9]{24}", setup.get("id", "")),
+            "Completed Photos bootstrap required")
     user = pwd.getpwnam("photos")
-    require(user.pw_uid != 0 and user.pw_gecos == "photos-pilot-setup-" + setup["id"]
+    require(user.pw_uid != 0 and user.pw_gecos == "photos-setup-" + setup["id"]
             and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin"), "Unexpected photos account")
     if not runtime:
         # Withdrawal must remain possible when PostgreSQL or a data mount is
@@ -431,14 +432,14 @@ def prerequisites(*, runtime=True):
         return setup, user
     environment()
     for name in ("state", "cache", "originals", "demo-media"):
-        path = PILOT / name
+        path = STORAGE / name
         require(path.is_dir() and path.resolve() == path and path.stat().st_uid == user.pw_uid
-                and not path.stat().st_mode & 0o077, "Unexpected pilot directory ownership/permissions")
-        require(run(["findmnt", "-rn", "-T", path, "-o", "FSTYPE"]) == "ext4", "Pilot storage is no longer ext4")
+                and not path.stat().st_mode & 0o077, "Unexpected Photos directory ownership/permissions")
+        require(run(["findmnt", "-rn", "-T", path, "-o", "FSTYPE"]) == "ext4", "Photos storage is no longer ext4")
     for tool in ("/usr/bin/bwrap", "/usr/bin/ffmpeg", "/usr/bin/ffprobe"):
         require(Path(tool).is_file(), f"Missing prerequisite: {tool}")
-    require(run(["systemctl", "is-active", "postgresql@18-photos_pilot.service"]) == "active",
-            "Pilot PostgreSQL must be active")
+    require(run(["systemctl", "is-active", "postgresql@18-photos.service"]) == "active",
+            "Photos PostgreSQL must be active")
     return setup, user
 
 
@@ -476,7 +477,7 @@ def initial_checks(listeners):
         require(not path.exists() and not path.is_symlink(), f"Photos-specific path collision: {path}")
     safe_directory(UNIT.parent)
     for name in ("state", "originals"):
-        require(not any((PILOT / name).iterdir()), "First installation requires empty pilot state/originals; existing data will not be adopted")
+        require(not any((STORAGE / name).iterdir()), "First installation requires empty Photos state/originals; existing data will not be adopted")
     require(database_query("SELECT count(*) FROM pg_namespace WHERE nspname='photos';") == "0",
             "Application schema already exists; first-install migrations will not be run over an existing catalog")
     require(run(["systemctl", "show", SERVICE, "--property=LoadState", "--value"], allowed=(0, 1, 4)) == "not-found",
@@ -484,7 +485,7 @@ def initial_checks(listeners):
     free_port(APP_PORT)
     effective, fingerprint = nginx_inventory()
     selected_listeners(listeners, effective)
-    require(HOST not in effective and "photos_pilot_login" not in effective,
+    require(HOST not in effective and "photos_login" not in effective,
             "Existing hostname/rate-limit zone found in nginx; review rather than replace")
     tls_prerequisites()
     return fingerprint
@@ -507,7 +508,7 @@ def checked_release(directory):
 def load_state(setup):
     private_file(STATE)
     state = json.loads(STATE.read_text())
-    require(state.get("format") == "photos-pilot-deployment-v1" and state.get("setup_id") == setup["id"]
+    require(state.get("format") == "photos-deployment-v1" and state.get("setup_id") == setup["id"]
             and re.fullmatch(r"photos-[a-f0-9]{20}", state.get("release", "")), "Deployment identity mismatch")
     require(state.get("routing_version") == 4, "Legacy hardcoded deployment requires manual review; no automatic conversion")
     apply_config(state.get("deployment_config"))
@@ -548,7 +549,7 @@ def immutable_release(directory):
 
 def transient(directory, command, *, timeout=180):
     argv = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
-            "--unit=photos-pilot-task-" + secrets.token_hex(6)]
+            "--unit=photos-task-" + secrets.token_hex(6)]
     for prop in [*PROPERTIES, f"WorkingDirectory={directory}", f"EnvironmentFile={ENV}",
                  f"Environment=PATH={directory}/deploy/media-sandbox:/usr/bin:/bin"]:
         argv += ["--property=" + prop]
@@ -560,12 +561,12 @@ def sandbox_smoke(directory):
         output = transient(directory, [directory / "deploy/media-sandbox" / tool, "-version"])
         version = re.search(tool + r" version (?:n)?(\d+)", output)
         require(version and int(version[1]) >= 8, f"{tool} 8+ is required")
-    fixtures = sorted((PILOT / "demo-media").rglob("*"))
+    fixtures = sorted((STORAGE / "demo-media").rglob("*"))
     source = next((p for p in fixtures if p.suffix.lower() in (".jpg", ".jpeg") and p.is_file() and not p.is_symlink()), None)
     require(source is not None and source.resolve() == source, "A canonical demo JPEG is required for the parser smoke test")
     transient(directory, [directory / "deploy/media-sandbox/ffprobe", "-v", "error",
                           "-show_format", "-show_streams", "-of", "json", source])
-    output = PILOT / "cache" / ("deployment-smoke-" + secrets.token_hex(8) + ".jpg")
+    output = STORAGE / "cache" / ("deployment-smoke-" + secrets.token_hex(8) + ".jpg")
     transient(directory, [directory / "deploy/media-sandbox/ffmpeg", "-nostdin", "-v", "error",
                           "-n", "-threads", "1", "-i", source, "-frames:v", "1", "-threads", "1", output])
     require(output.is_file() and output.stat().st_size > 0, "Sandbox preview generation failed")
@@ -576,10 +577,10 @@ def install(args, setup, user):
     access_fingerprint = tls_prerequisites()
     require(args.release is not None, "install/check requires --release pointing to a built Linux bundle")
     info = checked_release(args.release)
-    require(info["schema_version"] == 5, "This initial pilot installer was reviewed for schema 5 only")
+    require(info["schema_version"] == 5, "This initial installer was reviewed for schema 5 only")
     values = environment()
-    require(shutil.disk_usage(PILOT).free > int(values["PHOTOS_RESERVE_BYTES"]) + 1024**3,
-            "Insufficient pilot reserve plus deployment headroom")
+    require(shutil.disk_usage(STORAGE).free > int(values["PHOTOS_RESERVE_BYTES"]) + 1024**3,
+            "Insufficient Photos reserve plus deployment headroom")
     if STATE.exists():
         require(args.resume, "Deployment state exists; inspect it before explicit --resume")
         state = load_state(setup)
@@ -590,7 +591,7 @@ def install(args, setup, user):
     else:
         require(not args.resume, "No deployment exists to resume")
         fingerprint = initial_checks(listeners)
-        state = {"format": "photos-pilot-deployment-v1", "setup_id": setup["id"],
+        state = {"format": "photos-deployment-v1", "setup_id": setup["id"],
                  "release": info["id"], "nginx_baseline": fingerprint,
                  "routing_version": 4, "nginx_listeners": listeners, "access_sha256": access_fingerprint,
                  "deployment_config": current_config()}
@@ -610,7 +611,7 @@ def install(args, setup, user):
         require(run(["systemctl", "show", SERVICE, "--property=ActiveState", "--value"]) in ("inactive", "failed"),
                 "Photos must be stopped before offline initialization")
     free_port(APP_PORT)
-    snapshots = PILOT / "deploy-snapshots"
+    snapshots = STORAGE / "deploy-snapshots"
     if not snapshots.exists():
         snapshots.mkdir(mode=0o700)
         os.chown(snapshots, user.pw_uid, user.pw_gid)
@@ -626,7 +627,7 @@ def install(args, setup, user):
         save(state)
     immutable_release(staged)
     sandbox_smoke(staged)  # Fail closed; never install an AppArmor bypass.
-    marker = PILOT / "originals/.photos-library"
+    marker = STORAGE / "originals/.photos-library"
     if not marker.exists():
         transient(staged, [staged / "bin/photos", "init-storage"])
     require(marker.is_file() and not marker.is_symlink() and marker.stat().st_uid == user.pw_uid
@@ -637,7 +638,7 @@ def install(args, setup, user):
         transient(staged, [staged / "bin/photos", "backup", snapshot, "--include-originals"], timeout=600)
     # Existing snapshot validity is enforced by the existing guarded activator.
     run(["/usr/bin/python3", "-I", staged / "scripts/release.py", "activate", info["id"],
-         "--prefix", PREFIX, "--state", PILOT / "state", "--backup", snapshot, "--execute"],
+         "--prefix", PREFIX, "--state", STORAGE / "state", "--backup", snapshot, "--execute"],
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", **values})
     for path, text in ((UNIT, service_text()), (SITE, site_text(listeners))):
         if path.exists() or path.is_symlink():
@@ -705,7 +706,7 @@ def wait_ready():
             return
         except (OSError, Refused):
             if attempt == 19:
-                raise Refused("Photos readiness failed; inspect/stop photos-pilot.service (its configured on-failure restart policy may be active)")
+                raise Refused("Photos readiness failed; inspect/stop photos.service (its configured on-failure restart policy may be active)")
             time.sleep(0.5)
 
 
@@ -763,7 +764,7 @@ def control(action, state, ingress_confirmed):
         print("Only the Photos nginx link was disabled; no tunnel/shared-file edits.")
     elif action == "stop":
         run(["systemctl", "stop", SERVICE])
-        print("Stopped only photos-pilot.service. Database, files, nginx and other apps retained.")
+        print("Stopped only photos.service. Database, files, nginx and other apps retained.")
     elif action == "finish-bootstrap":
         require(not state.get("bootstrap_disabled"), "Bootstrap is already disabled")
         count = database_query("SELECT count(*) FROM photos.users WHERE admin=1;")
@@ -781,7 +782,7 @@ def control(action, state, ingress_confirmed):
         require(state.get("bootstrap_disabled"), "Finish administrator bootstrap first")
         ready(APP_PORT)
         run(["systemctl", "enable", SERVICE])
-        print("Enabled only photos-pilot.service at boot.")
+        print("Enabled only photos.service at boot.")
 
 
 def main():
@@ -823,12 +824,12 @@ def main():
     listeners_supplied = args.nginx_listen is not None
     if args.nginx_listen is None:
         args.nginx_listen = list(NGINX_SOCKETS)
-    print(f"Photos pilot: existing nginx HTTPS -> {HOST or '<hostname required>'} -> Rust 127.0.0.1:{APP_PORT}; HTTP redirects to HTTPS")
-    print("start will enable only photos-pilot.service at boot after readiness passes.")
+    print(f"Photos: existing nginx HTTPS -> {HOST or '<hostname required>'} -> Rust 127.0.0.1:{APP_PORT}; HTTP redirects to HTTPS")
+    print("start will enable only photos.service at boot after readiness passes.")
     print(f"Only {PREFIX}, {UNIT}, {SITE}, {ENABLED}, {STATE}, and Photos bootstrap/runtime/snapshot files are in scope.")
     print("Configured access include and TLS certificate are read-only. No package installs/upgrades, shared nginx edits, tunnel edits, PostgreSQL administration, /mnt/Media access or real-library indexing.")
     if args.action == "plan" or (args.action not in ("check", "inspect-nginx") and not args.execute):
-        print("PLAN ONLY. See docs/server-pilot-deployment.md for build, checks and separate activation steps.")
+        print("PLAN ONLY. See docs/server-deployment.md for build, checks and separate activation steps.")
         return
     if args.action == "inspect-nginx":
         require(CONFIG is not None, "Pass --config or all six deployment settings for first inspection")
@@ -858,11 +859,11 @@ def main():
         print("Read-only preflight passed. Sandboxes still need execution under service restrictions during install.")
         return
     require(sys.stdin.isatty(), "Interactive confirmation required")
-    phrase = "PHOTOS PILOT " + args.action.upper()
+    phrase = "PHOTOS " + args.action.upper()
     require(input(f"Type {phrase} to continue: ").strip() == phrase, "Cancelled")
     DIAGNOSTICS = True
     os.umask(0o022)
-    fd = os.open(PILOT / "deployment.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(STORAGE / "deployment.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "install":

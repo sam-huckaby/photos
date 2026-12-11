@@ -4,12 +4,12 @@
 publication, real-collection adoption and destructive cleanup are out of scope.
 Start with a copied, disposable pilot library, not your only originals.
 
-For the inventoried Ubuntu host, [server-pilot-setup.md](server-pilot-setup.md)
+For the inventoried Ubuntu host, [server-setup.md](server-setup.md)
 provides the explicitly confirmed Mac-to-server demo copy and isolated
 PostgreSQL/pgvector bootstrap. It does not deploy the application or configure
 nginx, tunnel routing or the Photos service.
 
-After bootstrap, [server-pilot-deployment.md](server-pilot-deployment.md) describes
+After bootstrap, [server-deployment.md](server-deployment.md) describes
 the separately confirmed first-install application helper for
 an explicitly configured hostname, the Rust app's loopback port, a normal nginx virtual host
 on the reviewed existing HTTP/HTTPS sockets, passed-in certificate and private
