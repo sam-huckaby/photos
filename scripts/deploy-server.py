@@ -46,7 +46,10 @@ DIAGNOSTICS = False
 PROPERTIES = [
     "User=photos", "Group=photos", "UMask=0077", "NoNewPrivileges=true",
     "PrivateTmp=true", "ProtectSystem=strict", "ProtectHome=true",
-    "PrivateDevices=true", "ProtectKernelTunables=true", "ProtectKernelModules=true",
+    # ProtectKernelTunables creates locked /proc submounts that prevent bwrap's
+    # fresh PID-namespace procfs mount on Ubuntu. Keep sysfs read-only without
+    # masking host /proc; the unprivileged wrappers still unshare/drop all caps.
+    "PrivateDevices=true", "ProtectKernelTunables=false", "ReadOnlyPaths=/sys", "ProtectKernelModules=true",
     "ProtectControlGroups=true", "RestrictSUIDSGID=true", "LockPersonality=true",
     f"ReadWritePaths={STORAGE}/state {STORAGE}/cache {STORAGE}/originals {STORAGE}/demo-media {STORAGE}/deploy-snapshots",
     "Nice=10", "IOSchedulingClass=best-effort", "IOSchedulingPriority=7",
@@ -556,11 +559,15 @@ def transient(directory, command, *, timeout=180):
     return run([*argv, "--", *command], timeout=timeout)
 
 
-def sandbox_smoke(directory):
+def sandbox_versions(directory):
     for tool in ("ffmpeg", "ffprobe"):
         output = transient(directory, [directory / "deploy/media-sandbox" / tool, "-version"])
         version = re.search(tool + r" version (?:n)?(\d+)", output)
         require(version and int(version[1]) >= 8, f"{tool} 8+ is required")
+
+
+def sandbox_smoke(directory):
+    sandbox_versions(directory)
     fixtures = sorted((STORAGE / "demo-media").rglob("*"))
     source = next((p for p in fixtures if p.suffix.lower() in (".jpg", ".jpeg") and p.is_file() and not p.is_symlink()), None)
     require(source is not None and source.resolve() == source, "A canonical demo JPEG is required for the parser smoke test")
@@ -572,11 +579,83 @@ def sandbox_smoke(directory):
     require(output.is_file() and output.stat().st_size > 0, "Sandbox preview generation failed")
 
 
+def preinitialization_state(state):
+    """Fail closed: replacement is not an upgrade/rollback of an initialized app."""
+    allowed = {"format", "setup_id", "release", "nginx_baseline", "routing_version",
+               "nginx_listeners", "access_sha256", "deployment_config", "staged",
+               "staged_history", "staged_replacement"}
+    require(set(state) <= allowed and state.get("staged") is True,
+            "State has advanced beyond initial staging; replacement requires operator review")
+    require(not state.get("staged_replacement") or state["staged_replacement"].get("complete") is True,
+            "A replacement was interrupted; inspect state and releases before recovery")
+    for path in (PREFIX / "current", UNIT, SITE, ENABLED, BOOTSTRAP):
+        require(not path.exists() and not path.is_symlink(), "Activation/service/proxy/bootstrap files exist; staged replacement refused")
+    for name in ("state", "cache", "originals", "deploy-snapshots"):
+        directory = STORAGE / name
+        require(directory.is_dir() and directory.resolve() == directory and not any(directory.iterdir()),
+                "Initialization, cache or snapshot files exist; staged replacement refused")
+    require(run(["systemctl", "show", SERVICE, "--property=LoadState", "--value"], allowed=(0, 1, 4)) == "not-found",
+            "Photos unit/alias already exists")
+    require(database_query("SELECT count(*) FROM pg_namespace WHERE nspname='photos';") == "0",
+            "Application schema already exists; staged replacement is not a migration")
+    free_port(APP_PORT)
+    require(tls_prerequisites(state["access_sha256"]) == state["access_sha256"], "Access policy changed")
+    effective, fingerprint = nginx_inventory()
+    require(fingerprint == state["nginx_baseline"], "Shared nginx configuration changed")
+    selected_listeners(state["nginx_listeners"], effective)
+
+
+def staged_directory(state):
+    directory = PREFIX / "releases" / state["release"]
+    info = checked_release(directory)
+    require(info["id"] == state["release"], "Recorded staged release identity differs")
+    immutable_release(directory)
+    return directory, info
+
+
+def require_matching_coordinator(directory):
+    require(digest(directory / "scripts/deploy-server.py") == digest(Path(__file__).resolve())
+            and digest(directory / "scripts/release.py") == digest(Path(__file__).with_name("release.py")),
+            "Release coordinator differs; build/seal the same reviewed source as this command (do not edit an existing sealed release)")
+
+
+def replace_staged(args, setup):
+    state = load_state(setup)
+    preinitialization_state(state)
+    old, previous = staged_directory(state)
+    require(args.release is not None, "--release must point to a newly built and verified Linux release")
+    candidate = checked_release(args.release)
+    require(candidate["id"] != previous["id"] and candidate["schema_version"] == previous["schema_version"] == 5,
+            "Replacement must be a different verified schema-5 Linux release")
+    # The future /current management commands must use this corrected profile,
+    # not a sealed candidate still containing the old coordinator.
+    require_matching_coordinator(args.release)
+    destination = PREFIX / "releases" / candidate["id"]
+    require(not destination.exists() and not destination.is_symlink(), "Candidate release path exists; it will not be adopted or overwritten")
+    # Test the full corrected service profile before committing any replacement.
+    # Version-only: no JPEG/cache writes, schema opens or original access.
+    sandbox_versions(old)
+    receipt = {"from": previous["id"], "to": candidate["id"], "complete": False}
+    state["staged_replacement"] = receipt
+    save(state)
+    release_tool().stage(args.release, PREFIX)
+    require(checked_release(destination) == candidate, "New staged release verification failed")
+    immutable_release(destination)
+    # Keep the old immutable release, including its original manifest/binary.
+    state.setdefault("staged_history", []).append(previous["id"])
+    state["release"] = candidate["id"]
+    receipt["complete"] = True
+    save(state)
+    print("Incomplete staged release replaced. Previous release retained unchanged; no schema, originals, services or nginx configuration changed.")
+    print("Next: install --release <same new build directory> --resume --execute")
+
+
 def install(args, setup, user):
     listeners = selected_listeners(args.nginx_listen)
     access_fingerprint = tls_prerequisites()
     require(args.release is not None, "install/check requires --release pointing to a built Linux bundle")
     info = checked_release(args.release)
+    require_matching_coordinator(args.release)
     require(info["schema_version"] == 5, "This initial installer was reviewed for schema 5 only")
     values = environment()
     require(shutil.disk_usage(STORAGE).free > int(values["PHOTOS_RESERVE_BYTES"]) + 1024**3,
@@ -584,6 +663,8 @@ def install(args, setup, user):
     if STATE.exists():
         require(args.resume, "Deployment state exists; inspect it before explicit --resume")
         state = load_state(setup)
+        require(not state.get("staged_replacement") or state["staged_replacement"].get("complete") is True,
+                "An interrupted replacement requires operator review before installation")
         require(state["release"] == info["id"] and not state.get("installed"), "Only the same incomplete installation may resume")
         require(state["nginx_listeners"] == listeners, "Resume must keep the same nginx socket selection")
         require(state.get("access_sha256") == access_fingerprint, "Private access include changed")
@@ -789,7 +870,7 @@ def main():
     global DIAGNOSTICS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["plan", "inspect-nginx", "check", "install", "start", "finish-bootstrap", "enable-boot",
-                                          "enable-proxy", "disable-proxy", "stop"], nargs="?", default="plan")
+                                          "enable-proxy", "disable-proxy", "stop", "sandbox-check", "replace-staged"], nargs="?", default="plan")
     parser.add_argument("--release", type=Path)
     parser.add_argument("--config", type=Path, help="Private JSON file with the six deployment settings (or pass flags below)")
     parser.add_argument("--hostname")
@@ -868,6 +949,14 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "install":
             install(args, setup, user)
+        elif args.action == "replace-staged":
+            require(not args.resume, "replace-staged and --resume are separate operations")
+            replace_staged(args, setup)
+        elif args.action == "sandbox-check":
+            state = load_state(setup)
+            directory, _ = staged_directory(state)
+            sandbox_versions(directory)
+            print("Both parser version commands passed under the full Photos profile. No release/state/config was replaced; media smoke tests remain part of install.")
         else:
             control(args.action, load_state(setup), args.confirm_private_ingress)
 

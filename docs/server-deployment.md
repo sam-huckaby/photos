@@ -186,9 +186,67 @@ unsandboxed parsing. Review a narrow policy adjustment separately if needed.
 These smoke tests do not establish complete HEIC/video fidelity, syscall/network
 isolation acceptance, independent backups or production readiness.
 
+The Photos-only profile explicitly sets `ProtectKernelTunables=false`:
+systemd's locked host `/proc` submounts conflict with bwrap mounting a fresh
+procfs in its PID namespace on Ubuntu. `ReadOnlyPaths=/sys` preserves sysfs
+read-only protection without those `/proc` masks. This is a deliberate removal
+of the outer proc/tunable mount restrictions, not an equivalent setting.
+Photos still runs unprivileged with NoNewPrivileges, ProtectSystem=strict,
+ProtectHome, PrivateDevices, ProtectKernelModules, ProtectControlGroups,
+resource limits and mandatory bwrap namespaces/capability dropping. No global
+sysctl, AppArmor policy or unrelated unit is adjusted.
+
 The initial snapshot is under `/var/lib/photos/deploy-snapshots/`.
 It is an activation safeguard on the same disk, **not independent protection**.
 No fixture indexing occurs automatically.
+
+### Recovering the pre-initialization bwrap failure
+
+For an older release that was only staged and failed before `init-storage` or
+`doctor`, do not edit/reseal `/opt/photos/releases/...`, delete deployment state,
+or repeatedly resume the old build. The corrected coordinator needs a new
+release identity so its later `start` commands verify the corrected service
+profile, not the original profile.
+
+After committing/pushing this fix, synchronize the normal server checkout
+without discarding local work. Do not pull into an old sealed build worktree.
+From the updated `~/repos/photos` checkout, first test the **full corrected
+Photos profile** against the existing staged wrappers:
+
+```sh
+sudo python3 -I scripts/deploy-server.py sandbox-check --execute
+```
+
+This creates only temporary Photos tasks and runs both parser `-version`
+commands with the exact shared service properties. It loads the saved private
+settings automatically, never opens the app schema or writes previews/originals,
+and does not replace a release/service/site. A failure saves a private diagnostic;
+stop and review it rather than stripping additional protections.
+
+If that passes, build a fresh revision using section 1's worktree/build commands.
+From that **new** built worktree:
+
+```sh
+sudo python3 -I scripts/deploy-server.py replace-staged --release "$PWD" --execute
+sudo python3 -I scripts/deploy-server.py install --release "$PWD" --resume --execute
+```
+
+Confirm `PHOTOS REPLACE-STAGED`, then `PHOTOS INSTALL` respectively.
+
+Replacement requires the same setup identity/configuration/access hash/nginx
+baseline, an unactivated schema-5 stage, no Photos unit or site/bootstrap files,
+empty state/cache/originals/snapshot directories and no app schema. It verifies
+the old immutable release, the new Linux release, and that the new release
+contains this exact coordinator/release tool. It retests the full version-only
+sandbox profile before changing the receipt, stages the new release and records
+the previous ID in `staged_history`. The old release remains unchanged.
+No migration, activation, app start or nginx reload occurs during replacement.
+
+Any later-phase data, changed configuration, existing target release or partial
+replacement is refused for operator review. An interrupted replacement has a
+private intent receipt and cannot be blindly retried or bypassed with `--resume`.
+This is **not** a general update/rollback command for deployed libraries.
+After successful installation, continue with section 3 below.
 
 ## 3. Start locally; create the first administrator
 

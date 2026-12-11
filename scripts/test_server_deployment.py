@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import stat
@@ -126,7 +127,7 @@ class ServerDeploymentTests(unittest.TestCase):
                 self.assertEqual(deploy.CONFIG, EXAMPLE)
 
     def test_default_and_unconfirmed_actions_are_local_plan_only(self):
-        for action in ([], ["install"], ["start"], ["enable-proxy"]):
+        for action in ([], ["install"], ["start"], ["enable-proxy"], ["sandbox-check"], ["replace-staged"]):
             with self.subTest(action=action), \
                     patch.object(sys, "argv", ["deploy-server.py", *action]), \
                     patch.object(deploy, "prerequisites") as prerequisites, \
@@ -173,6 +174,24 @@ class ServerDeploymentTests(unittest.TestCase):
         self.assertIn("ProtectSystem=strict", service)
         self.assertIn("MemoryMax=2G", service)
         self.assertNotIn("RestrictNamespaces", service)  # bubblewrap must fail closed, not be bypassed
+
+    def test_bwrap_compatible_profile_retains_other_protections_and_matches_example(self):
+        properties = dict(value.split("=", 1) for value in deploy.PROPERTIES)
+        self.assertEqual(properties["ProtectKernelTunables"], "false")
+        self.assertEqual(properties["ReadOnlyPaths"], "/sys")
+        for key in ("NoNewPrivileges", "PrivateTmp", "PrivateDevices", "ProtectKernelModules",
+                    "ProtectControlGroups", "RestrictSUIDSGID", "LockPersonality"):
+            self.assertEqual(properties[key], "true")
+        self.assertEqual(properties["ProtectSystem"], "strict")
+        self.assertEqual(properties["ProtectHome"], "true")
+        for text in (deploy.service_text(), (Path(__file__).parents[1] / "deploy/photos.service.example").read_text()):
+            self.assertIn("ProtectKernelTunables=false", text)
+            self.assertIn("ReadOnlyPaths=/sys", text)
+            self.assertNotIn("ProtectKernelTunables=true", text)
+        with patch.object(deploy, "run", return_value="") as run:
+            deploy.transient(Path("/opt/test-release"), ["/bin/true"])
+            self.assertIn("--property=ProtectKernelTunables=false", run.call_args.args[0])
+            self.assertIn("--property=ReadOnlyPaths=/sys", run.call_args.args[0])
 
     def test_available_site_cannot_be_included_by_existing_configuration(self):
         for effective in (
@@ -552,6 +571,7 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
             with patch.multiple(deploy, STORAGE=pilot, PREFIX=prefix, UNIT=unit, SITE=site,
                                 BOOTSTRAP=bootstrap, STATE=state_file), \
                     patch.object(deploy, "checked_release", return_value=info), \
+                    patch.object(deploy, "require_matching_coordinator"), \
                     patch.object(deploy, "environment", return_value={"PHOTOS_RESERVE_BYTES": "1"}), \
                     patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024**3)), \
                     patch.object(deploy, "initial_checks", return_value="baseline"), \
@@ -573,6 +593,136 @@ server {{ listen 443 ssl; listen [::]:443 ssl; }}
             self.assertFalse(any(cmd[:2] in (["systemctl", "start"], ["systemctl", "restart"],
                                             ["systemctl", "reload"], ["systemctl", "enable"]) for cmd in argv))
             self.assertFalse(any("apt-get" in cmd or "pg_ctlcluster" in cmd for cmd in argv))
+
+    @contextlib.contextmanager
+    def pending_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            prefix, storage = root / "app", root / "data"
+            storage.mkdir()
+            for name in ("state", "cache", "originals", "deploy-snapshots"):
+                (storage / name).mkdir(mode=0o700)
+            old_info = {"id": "photos-" + "a" * 20, "schema_version": 5}
+            new_info = {"id": "photos-" + "b" * 20, "schema_version": 5}
+            old = prefix / "releases" / old_info["id"]
+            old.mkdir(parents=True)
+            (old / "binary").write_bytes(b"original immutable release")
+            source = root / "new-build"
+            (source / "scripts").mkdir(parents=True)
+            for name in ("deploy-server.py", "release.py"):
+                shutil.copyfile(Path(__file__).with_name(name), source / "scripts" / name)
+            destination = prefix / "releases" / new_info["id"]
+            state = {"format": "photos-deployment-v1", "setup_id": "c" * 24,
+                     "release": old_info["id"], "staged": True, "nginx_baseline": "baseline",
+                     "access_sha256": "d" * 64, "routing_version": 4,
+                     "nginx_listeners": SOCKETS, "deployment_config": EXAMPLE}
+            def checked(directory):
+                return old_info if directory == old else new_info
+            def stage(directory, target):
+                return Path(shutil.copytree(directory, destination))
+            tool = SimpleNamespace(stage=stage)
+            with patch.multiple(deploy, PREFIX=prefix, STORAGE=storage, STATE=storage / "deployment.json",
+                                UNIT=root / "photos.service", SITE=root / "site", ENABLED=root / "enabled",
+                                BOOTSTRAP=root / "bootstrap"), \
+                    patch.object(deploy, "load_state", return_value=state), \
+                    patch.object(deploy, "checked_release", side_effect=checked), \
+                    patch.object(deploy, "immutable_release"), \
+                    patch.object(deploy, "release_tool", return_value=tool), \
+                    patch.object(deploy, "database_query", return_value="0"), \
+                    patch.object(deploy, "free_port"), \
+                    patch.object(deploy, "tls_prerequisites", return_value="d" * 64), \
+                    patch.object(deploy, "nginx_inventory", return_value=(EFFECTIVE, "baseline")), \
+                    patch.object(deploy, "run", return_value="not-found") as run, \
+                    patch.object(deploy, "sandbox_versions") as versions, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                yield SimpleNamespace(root=root, prefix=prefix, storage=storage, state=state,
+                                      old=old, source=source, destination=destination,
+                                      old_info=old_info, new_info=new_info, versions=versions, run=run,
+                                      args=SimpleNamespace(release=source), tool=tool)
+
+    def test_replace_staged_retains_original_release_and_only_updates_staging_receipt(self):
+        with self.pending_release() as fixture:
+            deploy.replace_staged(fixture.args, {})
+            self.assertEqual(fixture.state["release"], fixture.new_info["id"])
+            self.assertEqual(fixture.state["staged_history"], [fixture.old_info["id"]])
+            self.assertTrue(fixture.state["staged_replacement"]["complete"])
+            fixture.versions.assert_called_once_with(fixture.old)
+            self.assertEqual((fixture.old / "binary").read_bytes(), b"original immutable release")
+            self.assertTrue(fixture.destination.is_dir())
+            self.assertEqual(deploy.STATE.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((fixture.prefix / "current").exists())
+            self.assertTrue(all(call.args[0][:2] == ["systemctl", "show"] for call in fixture.run.call_args_list))
+
+    def test_replacement_can_resume_install_with_corrected_service_profile(self):
+        with self.pending_release() as fixture:
+            deploy.replace_staged(fixture.args, {})
+            def task(directory, command, **kwargs):
+                if "init-storage" in command:
+                    (fixture.storage / "originals/.photos-library").write_text("")
+                elif "backup" in command:
+                    Path(command[2]).mkdir()
+                return ""
+            with patch.object(deploy, "environment", return_value={"PHOTOS_RESERVE_BYTES": "1"}), \
+                    patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024**3)), \
+                    patch.object(deploy, "sandbox_smoke"), patch.object(deploy, "private_file"), \
+                    patch.object(deploy, "transient", side_effect=task):
+                deploy.install(SimpleNamespace(release=fixture.source, resume=True, nginx_listen=SOCKETS),
+                               {}, SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()))
+            self.assertTrue(fixture.state["installed"])
+            self.assertIn("ProtectKernelTunables=false", deploy.UNIT.read_text())
+            self.assertIn("ReadOnlyPaths=/sys", deploy.UNIT.read_text())
+            self.assertEqual((fixture.old / "binary").read_bytes(), b"original immutable release")
+
+    def test_replace_staged_refuses_later_installation_state_and_any_initialization(self):
+        for obstruction in ("installed", "files_intended", "cache", "state", "originals", "deploy-snapshots", "current"):
+            with self.subTest(obstruction=obstruction), self.pending_release() as fixture:
+                if obstruction in ("installed", "files_intended"):
+                    fixture.state[obstruction] = True
+                elif obstruction == "current":
+                    (fixture.prefix / "current").symlink_to(fixture.old)
+                else:
+                    (fixture.storage / obstruction / "preserve").write_text("user work")
+                with self.assertRaises(deploy.Refused):
+                    deploy.replace_staged(fixture.args, {})
+                fixture.versions.assert_not_called()
+                self.assertEqual(fixture.state["release"], fixture.old_info["id"])
+                self.assertFalse(fixture.destination.exists())
+
+    def test_replace_staged_refuses_existing_schema_changed_baseline_and_stale_coordinator(self):
+        for obstruction in ("schema", "nginx", "coordinator", "collision"):
+            with self.subTest(obstruction=obstruction), self.pending_release() as fixture, contextlib.ExitStack() as stack:
+                if obstruction == "schema":
+                    stack.enter_context(patch.object(deploy, "database_query", return_value="1"))
+                elif obstruction == "nginx":
+                    stack.enter_context(patch.object(deploy, "nginx_inventory", return_value=(EFFECTIVE, "changed")))
+                elif obstruction == "coordinator":
+                    (fixture.source / "scripts/deploy-server.py").write_text("stale coordinator")
+                else:
+                    fixture.destination.mkdir()
+                with self.assertRaises(deploy.Refused):
+                    deploy.replace_staged(fixture.args, {})
+                fixture.versions.assert_not_called()
+                self.assertEqual(fixture.state["release"], fixture.old_info["id"])
+                self.assertNotIn("staged_replacement", fixture.state)
+
+    def test_failed_full_profile_check_does_not_commit_replacement_or_write_receipt(self):
+        with self.pending_release() as fixture:
+            fixture.versions.side_effect = deploy.Refused("sandbox remains unavailable")
+            with self.assertRaises(deploy.Refused):
+                deploy.replace_staged(fixture.args, {})
+            self.assertFalse(deploy.STATE.exists())
+            self.assertFalse(fixture.destination.exists())
+            self.assertNotIn("staged_replacement", fixture.state)
+
+    def test_failed_stage_preserves_old_target_and_requires_operator_review(self):
+        with self.pending_release() as fixture:
+            fixture.tool.stage = lambda *args: (_ for _ in ()).throw(deploy.Refused("stage failed"))
+            with self.assertRaises(deploy.Refused):
+                deploy.replace_staged(fixture.args, {})
+            self.assertEqual(fixture.state["release"], fixture.old_info["id"])
+            self.assertFalse(fixture.state["staged_replacement"]["complete"])
+            with self.assertRaises(deploy.Refused):
+                deploy.preinitialization_state(fixture.state)
 
 
 if __name__ == "__main__":

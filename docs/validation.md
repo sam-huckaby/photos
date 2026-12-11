@@ -2,6 +2,23 @@
 
 This is a **local macOS development validation**, not a production certification.
 
+## Ubuntu procfs/service-profile follow-up — December 11, 2026
+
+- The operator reported ffprobe/bwrap working as `photos` outside systemd.
+  Their minimal transient-unit A/B test failed at mounting `/newroot/proc` with
+  `ProtectKernelTunables=yes` and succeeded with `no`, with NoNewPrivileges
+  enabled in both cases. No AppArmor denials were reported.
+- Corrected only the Photos service/transient profile: disabled the conflicting
+  outer proc/tunable mount masks and restored read-only sysfs explicitly. Other
+  profile controls and mandatory bwrap command construction are retained.
+- Added a full-profile version-only server probe and a guarded replacement for
+  an incomplete, pre-schema stage. Local tests cover refusal after initialization,
+  changed shared nginx/schema/coordinator, failed probes and interrupted staging;
+  the old verified release is retained without edits.
+- This records operator-provided partial-profile evidence, not an assistant-run
+  Linux sandbox acceptance test. The complete corrected profile, JPEG decode,
+  HEIC/video fidelity and namespace enforcement still require server execution.
+
 ## Web-first deployment preparation — December 10, 2026
 
 - Added full indexed-source snapshots and isolated restores: complete nested

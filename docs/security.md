@@ -36,6 +36,15 @@ worker is not inside this parser wrapper; it retains its offline/no-inherited-
 credentials process design and service-wide OS limits. Do not claim OS network
 isolation for CLIP when using the direct Python executable.
 
+The outer Photos systemd profile intentionally uses
+`ProtectKernelTunables=false`: its locked host `/proc` masks prevented bwrap's
+fresh procfs mount in the operator's Ubuntu A/B test. `ReadOnlyPaths=/sys`
+retains read-only sysfs; the outer `/proc` tunable mount restrictions are not
+retained. The service still runs as the nonprivileged `photos` account with
+NoNewPrivileges and the remaining filesystem/device/module/cgroup/resource
+controls. Parser namespaces/capability dropping remain mandatory; no global
+AppArmor/sysctl relaxation or host-parser fallback is installed.
+
 An optional separate `visual-sandbox-python` launcher is also supplied for Linux.
 It clears the environment, unshares network/PID namespaces, and mounts only the
 Python virtual environment, model and read-only preview cache (plus runtime

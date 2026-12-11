@@ -26,7 +26,10 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateDevices=true
-ProtectKernelTunables=true
+# Locked host /proc submounts conflict with bwrap's fresh /proc on Ubuntu.
+# Keep /sys read-only and mandatory unprivileged bwrap isolation instead.
+ProtectKernelTunables=false
+ReadOnlyPaths=/sys
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
