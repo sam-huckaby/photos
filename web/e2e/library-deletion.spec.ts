@@ -1,4 +1,75 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
+
+async function expectDestructiveButton(button: Locator) {
+  await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(button).toHaveCSS('background-color', 'rgb(180, 35, 24)')
+  // Check the actual rendered contrast, not just the class name.
+  const contrast = await button.evaluate(element => {
+    const luminance = (color: string) => {
+      const channels = color.match(/\d+/g)!.slice(0, 3).map(Number).map(v => v / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+    }
+    const style = getComputedStyle(element), a = luminance(style.color), b = luminance(style.backgroundColor)
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+  })
+  expect(contrast).toBeGreaterThanOrEqual(4.5)
+}
+
+test('destructive confirmations are white on red and the favicon matches the aperture logo', async ({ page }) => {
+  await page.goto('/')
+  const icon = page.locator('link[rel="icon"]')
+  await expect(icon).toHaveAttribute('type', 'image/svg+xml')
+  const response = await page.request.get((await icon.getAttribute('href'))!)
+  expect(response.ok()).toBe(true)
+  expect(response.headers()['content-type']).toContain('image/svg+xml')
+  const svg = await response.text()
+  const paths = await page.locator('.brand svg path').evaluateAll(elements => elements.map(e => e.getAttribute('d')))
+  expect(paths).toHaveLength(6)
+  for (const path of paths) expect(svg).toContain(`d="${path}"`)
+  expect(svg).toContain('stroke="#35664c"')
+
+  await page.getByLabel('Email', { exact: true }).fill('e2e@photos.local')
+  await page.getByLabel('Password', { exact: true }).fill('local-only-e2e-password')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  const chooser = page.getByLabel('Library', { exact: true })
+  await expect(chooser).not.toHaveValue('')
+  const library = await chooser.inputValue()
+  await page.getByRole('button', { name: 'Library settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete library', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: /^Delete library:/ })
+  const transfer = dialog.getByRole('button', { name: 'Transfer photos and delete library', exact: true })
+  await expectDestructiveButton(transfer)
+  await transfer.hover()
+  await expect(transfer).toHaveCSS('background-color', 'rgb(145, 32, 24)')
+  await expect(transfer).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await page.keyboard.press('Tab')
+  await transfer.focus()
+  await expect(transfer).toHaveCSS('outline-color', 'rgb(145, 32, 24)')
+  await expect(transfer).toHaveCSS('outline-style', 'solid')
+  // DOM-only disabled-state check; never submit a deletion to test styling.
+  await transfer.evaluate(button => { (button as HTMLButtonElement).disabled = true })
+  await expect(transfer).toHaveCSS('background-color', 'rgb(135, 88, 82)')
+  await expect(transfer).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(transfer).toHaveCSS('opacity', '1')
+  await transfer.evaluate(button => { (button as HTMLButtonElement).disabled = false })
+  await dialog.getByRole('radio', { name: 'Delete photos by moving them to Trash' }).check()
+  await expectDestructiveButton(dialog.getByRole('button', { name: 'Trash photos and delete library', exact: true }))
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  // UI-only fixture for the indexed confirmation. No real indexed Trash is created or emptied.
+  await page.route(`**/api/v1/libraries/${library}`, async route => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    detail.lifecycle.indexed_trash = 1
+    await route.fulfill({ response, json: detail })
+  })
+  await page.getByRole('button', { name: 'Trash', exact: true }).click()
+  await page.getByRole('button', { name: 'Empty indexed Trash permanently', exact: true }).click()
+  const empty = page.getByRole('dialog', { name: 'Permanently empty indexed Trash?', exact: true })
+  await expectDestructiveButton(empty.getByRole('button', { name: 'Permanently delete indexed Trash', exact: true }))
+  await empty.getByRole('button', { name: 'Cancel', exact: true }).click()
+})
 
 test('library deletion offers transfer or Trash, persists deleting state, and can be cancelled', async ({ page }) => {
   await page.goto('/')

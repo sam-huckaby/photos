@@ -82,13 +82,13 @@ export function LibraryDeletion({ library, onUpdated, trash = false }: { library
           <p className="note">Original files are not moved or copied. Metadata, albums, sources and existing Trash transfer with them. Destination members will gain access. Devices and integrations must be configured again; they are not redirected automatically.</p>
         </> : <><p className="note">{retentionNotice}</p><p className="note">Previously trashed photos keep their existing deletion deadlines. Canceling cannot recover photos already permanently deleted.</p></>}
         {error && <p role="alert" className="error">{error}</p>}
-        <div className="library-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setDialog(false)}>Cancel</button><button className="primary danger" disabled={busy}>{busy ? 'Starting…' : mode === 'transfer' ? 'Transfer photos and delete library' : 'Trash photos and delete library'}</button></div>
+        <div className="library-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setDialog(false)}>Cancel</button><button className="primary destructive" disabled={busy}>{busy ? 'Starting…' : mode === 'transfer' ? 'Transfer photos and delete library' : 'Trash photos and delete library'}</button></div>
       </form>
     </Modal>}
     {emptyDialog && <Modal title="Permanently empty indexed Trash?" onClose={() => { if (!busy) setEmptyDialog(false) }}>
       <p>This permanently deletes the indexed photo resources currently in this library’s source-local Trash. It cannot be undone. Other source files and backups are left alone.</p>
       <button className="secondary" disabled={busy} onClick={() => setEmptyDialog(false)}>Cancel</button>
-      <button className="primary danger" disabled={busy} onClick={() => void action(`/libraries/${library}/trash/empty-indexed`)}>Permanently delete indexed Trash</button>
+      <button className="primary destructive" disabled={busy} onClick={() => void action(`/libraries/${library}/trash/empty-indexed`)}>Permanently delete indexed Trash</button>
       {error && <p role="alert" className="error">{error}</p>}
     </Modal>}
   </section>

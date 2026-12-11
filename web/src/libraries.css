@@ -2,6 +2,11 @@
 .library-settings form{margin-top:18px}
 .library-settings form>.secondary{align-self:flex-start}
 .library-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.primary.destructive{background:#b42318;border-color:#b42318;color:#fff}
+.primary.destructive:hover{background:#912018;border-color:#912018}
+.primary.destructive:active{background:#761b14;border-color:#761b14}
+.primary.destructive:focus-visible{outline:2px solid #912018;outline-offset:3px}
+.primary.destructive:disabled{background:#875852;border-color:#875852;color:#fff;opacity:1;cursor:not-allowed}
 .source-path{font-size:12px;overflow-wrap:anywhere}
 .source-entry,.ingest-run{padding:18px 0;border-bottom:1px solid var(--line)}
 .ingest-run progress{width:100%;height:8px;accent-color:var(--accent);margin-bottom:16px}
