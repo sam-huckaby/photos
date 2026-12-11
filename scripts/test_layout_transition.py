@@ -24,7 +24,7 @@ class LayoutTransitionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             old, new = root / "old", root / "photos"
-            old.mkdir()
+            old.mkdir(mode=0o700)
             for name in ("state", "cache", "originals", "demo-media"):
                 (old / name).mkdir(mode=0o700)
             files = []
@@ -158,6 +158,19 @@ class LayoutTransitionTests(unittest.TestCase):
             self.assertFalse(fixture.new.exists())
             self.assertFalse(migrate.JOURNAL.exists())
             self.assertFalse(any("ALTER " in statement for statement in fixture.model["statements"]))
+
+    def test_transition_fixture_is_private_under_common_operator_umasks(self):
+        for mask in (0o022, 0o002):
+            with self.subTest(umask=oct(mask)):
+                previous = os.umask(mask)
+                try:
+                    with self.fixture() as fixture:
+                        self.assertEqual(fixture.old.stat().st_mode & 0o777, 0o700)
+                        migrate.preflight(fixture.bundle)
+                        migrate.execute(fixture.bundle)
+                        self.assertEqual(fixture.new.stat().st_mode & 0o777, 0o700)
+                finally:
+                    os.umask(previous)
 
     def test_refuses_collision_app_data_modified_media_and_prior_journal(self):
         for failure in ("collision", "app-data", "modified-media", "journal", "inventory"):
