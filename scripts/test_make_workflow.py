@@ -21,7 +21,8 @@ def load(name, filename):
 
 manager = load("photos_manager_tests", "manage-server.py")
 publisher = load("photos_publish_tests", "publish.py")
-builder = load("photos_builder_tests", "worktree-update.py")
+builder = load("photos_builder_tests", "checkout-update.py")
+cleaner = load("photos_old_build_cleanup_tests", "clean-build-worktrees.py")
 
 
 class MakeWorkflowTests(unittest.TestCase):
@@ -141,19 +142,18 @@ class MakeWorkflowTests(unittest.TestCase):
             self.assertNotIn("private.env", paths)
             self.assertEqual(git("rev-parse", "HEAD").stdout, git("rev-parse", "origin/main").stdout)
 
-    def test_worktree_cleanup_preserves_unexpected_or_foreign_owned_files(self):
+    def test_staging_cleanup_preserves_unexpected_or_foreign_owned_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             repo = root / "photos"
             repo.mkdir()
-            build = root / ".photos-build-fixture"
+            build = root / "stage"
             build.mkdir()
-            (build / "generated").write_text("before")
-            baseline = builder.inventory(build)
+            (build / builder.MARKER).write_text(json.dumps({"format": "photos-build-staging-v1", "files": {}}))
             (build / "personal-photo.jpg").write_text("preserve")
             with patch.object(builder, "ROOT", repo), patch.object(builder, "git") as git:
                 with self.assertRaises(RuntimeError):
-                    builder.safe_cleanup(build, baseline)
+                    builder.clear_staging(build)
                 git.assert_not_called()
             self.assertTrue((build / "personal-photo.jpg").exists())
             real = Path.lstat
@@ -164,16 +164,61 @@ class MakeWorkflowTests(unittest.TestCase):
                 return os.stat_result(fields)
             with patch.object(Path, "lstat", foreign):
                 with self.assertRaises(RuntimeError):
-                    builder.inventory(build)
-        self.assertFalse(builder.generated("deploy/server-config.local.json"))
-        self.assertFalse(builder.generated("demo-media/photo.jpg"))
-        self.assertTrue(builder.generated("target/release/photos"))
-        self.assertTrue(builder.generated("web/node_modules/package/index.js"))
+                    builder.clear_staging(build)
 
-    def test_successful_cleanup_removes_only_its_disposable_git_worktree(self):
+    def test_old_worktree_cleanup_is_explicit_scoped_and_preserves_unexpected_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            repo, build = root / "photos", root / ".photos-build-fixture"
+            repo = root / "photos"
+            repo.mkdir()
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.com")
+            git("config", "commit.gpgsign", "false")
+            git("config", "core.hooksPath", str(root / "no-hooks"))
+            (repo / "README.md").write_text("preserve")
+            (repo / ".gitignore").write_text("/target/\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "fixture")
+            build = root / ".photos-build-fixture"
+            unrelated = root / "personal-worktree"
+            for path in (build, unrelated):
+                git("worktree", "add", "--quiet", "--detach", str(path), "HEAD")
+            (build / "target").mkdir()
+            (build / "target/generated").write_text("generated")
+            (build / "private.jpg").write_text("preserve")
+            with patch.object(cleaner, "ROOT", repo):
+                with self.assertRaises(RuntimeError):
+                    cleaner.cleanup(build)
+                self.assertTrue((build / "target/generated").exists())
+                (build / "private.jpg").unlink()  # Remove only this test's disposable sentinel.
+                real_lstat = Path.lstat
+                def foreign(path, *args, **kwargs):
+                    info = real_lstat(path, *args, **kwargs)
+                    fields = list(info)
+                    fields[4] = os.getuid() + 1
+                    return os.stat_result(fields)
+                with patch.object(Path, "lstat", foreign):
+                    with self.assertRaises(RuntimeError):
+                        cleaner.cleanup(build)
+                (build / "README.md").write_text("source edit")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    cleaner.cleanup(build)
+                (build / "README.md").write_text("preserve")
+                with self.assertRaises(RuntimeError):
+                    cleaner.cleanup(unrelated)
+                cleaner.cleanup(build)
+            self.assertFalse(build.exists())
+            self.assertTrue(unrelated.exists())
+            self.assertEqual((repo / "README.md").read_text(), "preserve")
+
+    def test_repeated_packaging_reuses_one_directory_without_dirtying_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            repo = root / "photos"
+            build = repo / "build/photos-release"
             repo.mkdir()
             def git(*args):
                 return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
@@ -183,28 +228,43 @@ class MakeWorkflowTests(unittest.TestCase):
             git("config", "commit.gpgsign", "false")
             git("config", "core.hooksPath", str(root / "no-hooks"))
             (repo / "README.md").write_text("preserve main checkout")
-            (repo / ".gitignore").write_text("/target/\n")
+            (repo / ".gitignore").write_text("/target/\n/build/photos-release/\n/web/dist/\n")
             wrapper = repo / "deploy/media-sandbox/ffmpeg"
             wrapper.parent.mkdir(parents=True)
             wrapper.write_text("# fixture\n")
             wrapper.chmod(0o644)
-            git("add", "--", "README.md", ".gitignore", "deploy/media-sandbox/ffmpeg")
+            (repo / "server/src").mkdir(parents=True)
+            (repo / "server/pg_migrations").mkdir()
+            (repo / "scripts").mkdir()
+            for name in ("Cargo.lock", "server/src/main.rs", "scripts/build-linux.sh",
+                         "server/pg_migrations/0001_fixture.sql"):
+                (repo / name).write_text("# fixture\n")
+            git("add", ".")
             git("commit", "-q", "-m", "fixture")
-            git("worktree", "add", "--quiet", "--detach", str(build), "HEAD")
-            (build / "deploy/media-sandbox/ffmpeg").chmod(0o755)
-            (build / "target").mkdir()
-            (build / "target/generated").write_bytes(b"generated")
-            (build / "bin").mkdir()
-            (build / "bin/photos").write_bytes(b"fixture binary")
-            (build / "release.json").write_text("{}")
-            baseline = builder.inventory(build)
+            (repo / "web/dist").mkdir(parents=True)
+            (repo / "web/dist/index.html").write_text("web")
+            (repo / "target/release").mkdir(parents=True)
+            binary = repo / "target/release/photos"
+            header = bytearray(64)
+            header[:6] = b"\x7fELF\x02\x01"
+            header[18:20] = (62).to_bytes(2, "little")
+            binary.write_bytes(header)
             with patch.object(builder, "ROOT", repo):
-                builder.safe_cleanup(build, baseline)
-            self.assertFalse(build.exists())
+                for _ in range(3):
+                    builder.stage_checkout(build, binary)
+                    builder.release.verify(build, linux=True)
+                    builder.clean()
+                self.assertEqual(len(list((repo / "build").iterdir())), 1)
+                (build / "README.md").write_text("unexpected edit")
+                with self.assertRaises(RuntimeError):
+                    builder.stage_checkout(build, binary)
+            self.assertEqual((build / "README.md").read_text(), "unexpected edit")
             self.assertEqual((repo / "README.md").read_text(), "preserve main checkout")
-            self.assertNotIn(str(build), git("worktree", "list").stdout)
+            self.assertEqual((repo / "deploy/media-sandbox/ffmpeg").stat().st_mode & 0o777, 0o644)
+            self.assertEqual(git("status", "--porcelain").stdout, "")
+            self.assertEqual(git("worktree", "list").stdout.count("\n"), 1)
 
-    def test_isolated_update_overrides_external_target_dir_and_privileged_python_disables_cache(self):
+    def test_checkout_update_reuses_target_dir_and_privileged_python_disables_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary).resolve() / "photos"
             repo.mkdir()
@@ -213,34 +273,50 @@ class MakeWorkflowTests(unittest.TestCase):
             with patch.object(builder, "ROOT", repo), patch.object(builder.sys, "platform", "linux"), \
                     patch.object(builder.os, "geteuid", return_value=1000), \
                     patch.object(builder, "git", side_effect=git), \
-                    patch.object(builder, "validate_outputs"), patch.object(builder, "safe_cleanup") as cleanup, \
-                    patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as commands, \
+                    patch.object(builder, "stage_checkout") as stage, \
+                    patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "rustc 1.100.1 fixture")) as commands, \
                     patch.dict(os.environ, {"CARGO_TARGET_DIR": "/outside/unused"}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 builder.main()
             build_calls = [call for call in commands.call_args_list if call.args[0][0] == "nice"]
             directory = build_calls[0].kwargs["cwd"]
-            self.assertEqual(build_calls[0].kwargs["env"]["CARGO_TARGET_DIR"], str(directory / "target"))
+            self.assertEqual(directory, repo)
+            self.assertEqual(build_calls[0].kwargs["env"]["CARGO_TARGET_DIR"], str(repo / "target"))
             sudo = next(call.args[0] for call in commands.call_args_list if call.args[0][0] == "sudo")
             self.assertEqual(sudo[:4], ["sudo", "/usr/bin/python3", "-B", "-I"])
-            cleanup.assert_called_once()
+            stage.assert_called_once_with(repo / "build/photos-release", repo / "target/release/photos")
+            self.assertEqual(list(repo.parent.glob(".photos-build-*")), [])
 
-    def test_unexpected_build_changes_block_privileged_deployment_and_preserve_worktree(self):
+    def test_unexpected_build_changes_block_privileged_deployment(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary).resolve() / "photos"
             repo.mkdir()
             with patch.object(builder, "ROOT", repo), patch.object(builder.sys, "platform", "linux"), \
                     patch.object(builder.os, "geteuid", return_value=1000), \
                     patch.object(builder, "git", side_effect=lambda *args, **kw: "a" * 40 if args == ("rev-parse", "HEAD") else ""), \
-                    patch.object(builder, "validate_outputs", side_effect=RuntimeError("source changed")), \
-                    patch.object(builder, "safe_cleanup") as cleanup, \
-                    patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as commands, \
+                    patch.object(builder, "clean", side_effect=[None, RuntimeError("source changed")]), \
+                    patch.object(builder, "stage_checkout") as stage, \
+                    patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "rustc 1.100.1 fixture")) as commands, \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(RuntimeError):
                     builder.main()
             self.assertFalse(any(call.args[0][0] == "sudo" for call in commands.call_args_list))
-            cleanup.assert_not_called()
-            self.assertEqual(len(list(repo.parent.glob(".photos-build-*"))), 1)
+            stage.assert_not_called()
+            self.assertEqual(list(repo.parent.glob(".photos-build-*")), [])
+
+    def test_wrong_linux_toolchain_refuses_before_build_or_sudo(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary).resolve() / "photos"
+            repo.mkdir()
+            with patch.object(builder, "ROOT", repo), patch.object(builder.sys, "platform", "linux"), \
+                    patch.object(builder.os, "geteuid", return_value=1000), \
+                    patch.object(builder, "git", return_value=""), \
+                    patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, "rustc 1.99.0 fixture")) as commands:
+                with self.assertRaisesRegex(RuntimeError, "1.100.1"):
+                    builder.main()
+            self.assertEqual(commands.call_count, 1)
+            self.assertEqual(list(repo.parent.glob(".photos-build-*")), [])
 
 
 class ServerLifecycleTests(unittest.TestCase):

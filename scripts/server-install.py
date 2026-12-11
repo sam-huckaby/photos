@@ -31,6 +31,7 @@ PORT = 55432
 STORAGE = Path("/var/lib/photos")
 ENV_FILE = Path("/etc/photos.env")
 CLUSTER_CONFIG = Path("/etc/postgresql/18/photos")
+CLUSTER_DATA = Path("/var/lib/postgresql/18/photos")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
 MARKER = "photos-setup:"
 # GECOS comments cannot contain ':' (the /etc/passwd field delimiter).
@@ -230,17 +231,17 @@ def create_cluster(state):
                 "Existing Photos cluster has no matching ownership marker; it will not be adopted or modified")
         require(ours[0][2] == str(PORT), "Photos cluster port changed; review manually")
     else:
-        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos").exists(),
+        require(not CLUSTER_CONFIG.exists() and not CLUSTER_DATA.exists(),
                 "Existing cluster directories will not be overwritten")
         checked_ext4(Path("/var/lib/postgresql"))
         run(["pg_createcluster", VERSION, CLUSTER, "--port", str(PORT), "--start-conf=auto",
-             "--datadir", "/var/lib/postgresql/18/photos", "--socketdir", "/var/run/postgresql",
+             "--datadir", str(CLUSTER_DATA), "--socketdir", "/var/run/postgresql",
              "--", "--auth-local=peer", "--auth-host=scram-sha-256",
              "--locale=C", "--encoding=UTF8"], timeout=180)
         new_private(marker, state["id"] + "\n")
     rows = cluster_rows(run(["pg_lsclusters", "--no-header"], quiet=True))
     ours = next(row for row in rows if row[:2] == [VERSION, CLUSTER])
-    require(len(ours) == 6 and ours[4] == "postgres" and ours[5] == "/var/lib/postgresql/18/photos",
+    require(len(ours) == 6 and ours[4] == "postgres" and ours[5] == str(CLUSTER_DATA),
             "Photos cluster owner/data directory changed; review manually")
     checked_ext4(Path(ours[5]))
     # Only this newly-created, marked Photos cluster is configured or started.
@@ -449,7 +450,7 @@ def execute(bundle, expected, resume, reserve_gib):
             pass
         else:
             raise Refused("The photos account already exists; no account will be adopted")
-        require(not CLUSTER_CONFIG.exists() and not Path("/var/lib/postgresql/18/photos").exists(),
+        require(not CLUSTER_CONFIG.exists() and not CLUSTER_DATA.exists(),
                 "Photos cluster path already exists")
         STORAGE.mkdir(mode=0o700)
         state = {"format": "photos-setup-v1", "id": secrets.token_hex(12), "reserve_bytes": reserve,

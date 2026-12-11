@@ -5,7 +5,7 @@ export MESSAGE
 export CARGO_BUILD_JOBS
 export PHOTOS_BACKUP_TIMEOUT
 
-.PHONY: help build test-tools test-integration publish deploy-preview update status logs rollback recover
+.PHONY: help build test-tools test-integration publish deploy-preview update status logs rollback recover clean-build-worktrees
 
 help:
 	@printf '%s\n' \
@@ -18,7 +18,8 @@ help:
 	  'make status                        On server: Photos status, release, and readiness' \
 	  'make logs                          On server: recent Photos service logs' \
 	  'make rollback                      On server: snapshot and schema-compatible code rollback' \
-	  'make recover                       On server: inspect/recover an interrupted deployment'
+	  'make recover                       On server: inspect/recover an interrupted deployment' \
+	  'make clean-build-worktrees         Remove verified build worktrees left by the old updater'
 
 build:
 	@bash scripts/build.sh
@@ -31,6 +32,9 @@ test-integration:
 
 publish:
 	@python3 -B scripts/publish.py
+
+clean-build-worktrees:
+	@python3 -B scripts/clean-build-worktrees.py
 
 deploy-preview update status logs rollback recover:
 	@bash scripts/manage.sh $@

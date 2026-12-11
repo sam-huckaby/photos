@@ -23,7 +23,7 @@ if [[ "$1" == update ]]; then
   git pull --ff-only
   [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die 'checkout changed during pull; review it first'
   # Re-enter the implementation from the newly pulled revision, retaining fd 9.
-  exec python3 -B scripts/worktree-update.py
+  exec python3 -B scripts/checkout-update.py
 fi
 exec sudo /usr/bin/python3 -B -I scripts/manage-server.py "$1" \
   --backup-timeout "${PHOTOS_BACKUP_TIMEOUT:-3600}" --execute

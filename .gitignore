@@ -4,6 +4,7 @@
 # macOS filesystem metadata
 .DS_Store
 /target/
+/build/photos-release/
 /node_modules/
 /web/node_modules/
 /web/dist/

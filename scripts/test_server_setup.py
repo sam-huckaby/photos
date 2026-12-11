@@ -252,9 +252,10 @@ class ServerSetupTests(unittest.TestCase):
     def check_cluster_configuration(self, existing):
         state = {"id": "a" * 24}
         main_row = "18 main 5432 online postgres /var/lib/postgresql/18/main\n"
-        pilot_row = "18 photos 55432 down postgres /var/lib/postgresql/18/photos\n"
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary).resolve() / "photos"
+            data = config.parent / "cluster-data"
+            pilot_row = f"18 photos 55432 down postgres {data}\n"
             if existing:
                 config.mkdir()
                 (config / "photos-setup-id").write_text(state["id"] + "\n")
@@ -274,7 +275,13 @@ class ServerSetupTests(unittest.TestCase):
                 return ""
 
             # Only simulate package-tool calls; never create/start a real DB.
+            real_exists = Path.exists
+            def isolated_exists(path, *args, **kwargs):
+                self.assertTrue(path.is_relative_to(config.parent), f"Fixture checked live path: {path}")
+                return real_exists(path, *args, **kwargs)
             with patch.object(installer, "CLUSTER_CONFIG", config), \
+                    patch.object(installer, "CLUSTER_DATA", data), \
+                    patch.object(Path, "exists", isolated_exists), \
                     patch.object(installer, "checked_ext4"), \
                     patch.object(installer, "private_root_file"), \
                     patch.object(installer, "save_state"), \

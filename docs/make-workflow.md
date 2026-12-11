@@ -62,10 +62,12 @@ sensitive. Status/logs remain usable without a running database where possible.
 1. Requires Linux, a normal user, a clean named-branch checkout and configured
    upstream. Acquires a checkout-wide management lock and pulls **fast-forward
    only**. Dirty/staged/untracked source work is preserved by refusing the update.
-2. Uses the newly pulled management implementation. Creates a uniquely named
-   detached `.photos-build-*` worktree alongside the main clone under `~/repos/`.
-3. Builds/tests there with two Cargo jobs and lower scheduling priority, seals a
-   new Linux release, and verifies architecture/inventory. Requires the existing
+2. Uses the newly pulled management implementation. Builds in this checkout,
+   reusing ignored `target/`, `web/node_modules/` and `web/dist/`. No Git worktree
+   is created, on either success or failure.
+3. Builds/tests with two Cargo jobs and lower scheduling priority, copies only
+   allowlisted release files into ignored `build/photos-release/`, seals the
+   Linux release, and verifies architecture/inventory. Requires the existing
    pinned Rust 1.100.1 toolchain, compatible Node/npm and Python 3.11+. No shared
    toolchain upgrades or package installs are performed automatically.
 4. Verifies completed initial setup/admin bootstrap, current immutable release,
@@ -83,14 +85,34 @@ sensitive. Status/logs remain usable without a running database where possible.
 8. Starts only Photos, checks backend readiness and, if enabled, configured
    verified HTTPS/private-access checks. Records `/opt/photos/previous`, the
    root-private lifecycle receipt and the local full snapshot.
-9. On success, removes only its own temporary Git worktree after checking the
-   files still match the post-build inventory, are user-owned, contain only
-   expected generated artifacts and wrapper mode changes, and remain registered
-   to the same repo. Unexpected edits/files/ownership retain the worktree with a
-   warning. Failed builds/deployments are retained for inspection, not deleted.
+9. Retains exactly one checkout-local release package, not a package per attempt.
+   On the next packaging attempt, verifies its receipt, hashes, paths and ownership
+   before replacing it. Unexpected edits/files, symlinks or ownership refuse
+   replacement and preserve the directory for review. Tracked sandbox wrapper
+   modes are never changed; executable modes are set on packaged copies only.
+   Source changes introduced during building refuse deployment rather than
+   being discarded. This is the same in-checkout caching model as Home, with
+   Photos' additional immutable packaging and database safeguards.
 
 Privileged Python commands use `-B -I` so root imports do not leave root-owned
-`__pycache__` files in the build checkout.
+`__pycache__` files in the checkout.
+
+### Worktrees left by the previous updater
+
+After pulling this version, you can explicitly run as your normal user:
+
+```sh
+make clean-build-worktrees
+```
+
+This creates no worktrees. It removes only registered, detached `.photos-build-*`
+siblings belonging to this repository, with unchanged source content/staging,
+only known generated outputs and known wrapper mode changes, and user-owned
+files. Unexpected files, source edits, foreign-owned files, or changes during
+inspection retain the worktree. It holds the same checkout management lock as
+updates/publishing. Unregistered directories and older `photos-deploy-*` layouts
+are not removed; inspect those separately rather than using a wildcard delete.
+No cleanup has run merely by installing this code or running `make update`.
 
 Compilation runs as the normal user with limited concurrency/priority, not inside
 the service's 2 GiB cgroup. Measure impact alongside your other apps. Maintenance
@@ -161,8 +183,11 @@ pull another revision while investigating an incomplete operation.
 
 Only the last operation/previous reference is recorded in lifecycle state;
 retained release/snapshot directories remain available for explicit reviewed
-maintenance. Automatic cleanup applies to successful disposable **build
-worktrees only**, never deployed releases, snapshots or media.
+maintenance. Only the single owned build-staging package is replaced automatically.
+Deployed releases, snapshots and media are never automatically purged. Cargo's
+reusable cache can still grow with dependencies/toolchains; this is not a
+fixed disk-space quota. Disk capacity for builds and full snapshots must still
+be monitored.
 
 Local fixture/mocked tests do not prove Ubuntu end-to-end update/rollback or
 independent restore. First exercise these commands on the copied-library

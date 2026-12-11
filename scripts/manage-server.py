@@ -380,7 +380,7 @@ def main():
     if args.action == "preview" or not args.execute:
         receipt, info, version, _ = preflight(setup, state)
         print(f"Read-only preflight: {receipt['release']}; schema {version}.")
-        print("Update: isolated build -> stop only Photos -> OLD-binary full snapshot -> activate -> migrate -> start/readiness.")
+        print("Update: checkout build -> stop only Photos -> OLD-binary full snapshot -> activate -> migrate -> start/readiness.")
         print("No git pull/build, service changes, snapshot or migration performed by this preview. Snapshots include entire registered sources and may be large.")
         return 0
     if args.action in ("update", "rollback"):

@@ -120,6 +120,10 @@ class LayoutTransitionTests(unittest.TestCase):
 
             with patch.multiple(migrate, OLD=old, NEW=new, OLD_ENV=old_env, NEW_ENV=new_env,
                                 OLD_CONFIG=old_config, NEW_CONFIG=new_config, JOURNAL=root / "journal.json"), \
+                    patch.object(migrate, "target_paths", return_value=[
+                        new, new_env, new_config, root / "cluster-data", root / "cluster-log",
+                        root / "cluster-pid", root / "application-unit", root / "application-site"]), \
+                    patch.object(migrate, "legacy_application_paths", return_value=[root / "legacy-app"]), \
                     patch.object(migrate.sys, "platform", "linux"), \
                     patch.object(migrate.os, "geteuid", return_value=0), \
                     patch.object(Path, "stat", fake_stat), \
@@ -144,7 +148,12 @@ class LayoutTransitionTests(unittest.TestCase):
 
     def test_preflight_authenticates_original_inventory_without_mutation(self):
         with self.fixture() as fixture:
-            migrate.preflight(fixture.bundle)
+            real_exists = Path.exists
+            def isolated_exists(path, *args, **kwargs):
+                self.assertTrue(path.is_relative_to(fixture.root), f"Fixture checked live path: {path}")
+                return real_exists(path, *args, **kwargs)
+            with patch.object(Path, "exists", isolated_exists):
+                migrate.preflight(fixture.bundle)
             self.assertTrue(fixture.old.exists())
             self.assertFalse(fixture.new.exists())
             self.assertFalse(migrate.JOURNAL.exists())

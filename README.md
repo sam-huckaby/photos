@@ -67,8 +67,8 @@ make rollback
 ```
 
 See [the Make workflow](docs/make-workflow.md) for the stopped-writer requirement,
-full pre-migration snapshot, schema-aware recovery, and safe temporary-worktree
-cleanup. No server deployment or publication occurs merely by running `make`.
+full pre-migration snapshot, schema-aware recovery, and reusable checkout-local
+build outputs. No server deployment or publication occurs merely by running `make`.
 
 ```sh
 python3 scripts/check.py

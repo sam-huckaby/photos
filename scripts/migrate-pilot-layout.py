@@ -109,6 +109,14 @@ def target_paths():
             Path("/etc/photos-bootstrap.env")]
 
 
+def legacy_application_paths():
+    return [Path("/opt/photos-pilot"), Path("/etc/systemd/system/photos-pilot.service"),
+            Path("/etc/nginx/sites-available/photos-pilot.conf"),
+            Path("/etc/nginx/sites-enabled/photos-pilot.conf"),
+            Path("/etc/nginx/sites-enabled/zz-photos-pilot.conf"),
+            Path("/etc/photos-pilot-bootstrap.env")]
+
+
 def preflight(bundle):
     require(sys.platform == "linux" and os.geteuid() == 0, "Run read-only check on Ubuntu with sudo")
     require(JOURNAL.parent.resolve() == JOURNAL.parent and JOURNAL.parent.stat().st_uid == 0
@@ -116,11 +124,7 @@ def preflight(bundle):
     require(not JOURNAL.exists() and not JOURNAL.is_symlink(), "Migration journal already exists; inspect it before any recovery")
     for path in target_paths():
         require(not path.exists() and not path.is_symlink(), f"Stable-name collision; nothing will be overwritten: {path}")
-    for path in [Path("/opt/photos-pilot"), Path("/etc/systemd/system/photos-pilot.service"),
-                 Path("/etc/nginx/sites-available/photos-pilot.conf"),
-                 Path("/etc/nginx/sites-enabled/photos-pilot.conf"),
-                 Path("/etc/nginx/sites-enabled/zz-photos-pilot.conf"),
-                 Path("/etc/photos-pilot-bootstrap.env")]:
+    for path in legacy_application_paths():
         require(not path.exists() and not path.is_symlink(), "Application deployment has begun; this bootstrap-only transition is refused")
     for unit in ("photos.service", "photos-pilot.service"):
         result = subprocess.run(["systemctl", "show", unit, "--property=LoadState", "--value"],
