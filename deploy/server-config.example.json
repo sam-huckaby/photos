@@ -1,0 +1,8 @@
+{
+  "hostname": "photos.example.com",
+  "probe_address": "192.0.2.10",
+  "allowed_cidrs": ["192.0.2.0/24"],
+  "access_include": "/etc/nginx/photos-access.conf",
+  "tls_certificate": "/etc/letsencrypt/live/example.com/fullchain.pem",
+  "tls_key": "/etc/letsencrypt/live/example.com/privkey.pem"
+}

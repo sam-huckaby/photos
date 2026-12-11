@@ -3,7 +3,7 @@ import XCTest
 
 final class LedgerTests: XCTestCase {
     func testRejectsUnsafeServerOrigins() throws {
-        XCTAssertEqual(try PhotoAPI.validate("https://photos.huckaby.family").host, "photos.huckaby.family")
+        XCTAssertEqual(try PhotoAPI.validate("https://photos.example.com").host, "photos.example.com")
         for invalid in ["http://photos.local", "https://secret@photos.local", "https://photos.local/path", "https://photos.local?token=x"] {
             XCTAssertThrowsError(try PhotoAPI.validate(invalid))
         }

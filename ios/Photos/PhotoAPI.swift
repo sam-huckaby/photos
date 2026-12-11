@@ -50,7 +50,7 @@ struct PhotoAPI {
         guard let url = URL(string: string), url.scheme == "https", url.host != nil,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/" else {
-            throw PhotoError.message("Enter a private HTTPS server origin, such as https://photos.huckaby.family")
+            throw PhotoError.message("Enter a private HTTPS server origin, such as https://photos.example.com")
         }
         return url
     }

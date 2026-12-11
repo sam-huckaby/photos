@@ -1,6 +1,6 @@
 # First Photos application deployment (Ubuntu pilot only)
 
-Target: **photos.huckaby.family**. Preparation does not connect to or deploy
+Target: **your passed-in hostname**. Preparation does not connect to or deploy
 anything on the server. The database/demo bootstrap must already be complete.
 The script is a **server-side** tool, not another Mac SSH launcher.
 
@@ -20,7 +20,7 @@ Only Photos-specific resources are created:
 - `/etc/systemd/system/photos-pilot.service` — service account `photos`, 2 GiB
   memory cap, CPUQuota 150%, lower CPU/I/O priority, fail-closed parser wrappers.
 - `/etc/nginx/sites-available/photos-pilot.conf` — initially disabled.
-- Later, only its exact `sites-enabled` link.
+- Later, only `/etc/nginx/sites-enabled/zz-photos-pilot.conf`.
 
 **No package installs/upgrades, PostgreSQL server/role/cluster configuration changes, global nginx settings,
 existing virtual hosts, tunnel edits, broad chowns, cleanup or real-media scans.**
@@ -32,23 +32,36 @@ The only shared-service operation is an explicitly requested, config-tested
 The route matches the existing apps:
 
 ```text
-private HTTPS tunnel: photos.huckaby.family
-  -> existing nginx HTTP listener (same origin as the other apps)
-  -> sites-available/photos-pilot.conf, server_name photos.huckaby.family
+verified private LAN/VPN route: photos.example.com (example only)
+  -> existing nginx HTTPS listener 443 (HTTP 80 redirects to HTTPS)
+  -> sites-available/photos-pilot.conf, server_name <your hostname>
   -> HTTP Photos 127.0.0.1:18088
 ```
 
-There is **no extra nginx port**. A read-only inspection lists existing simple
-HTTP listen addresses; explicitly select the socket(s) used by the current
-tunnel origin. The new virtual host reuses these, without `default_server` or
-new socket options. Rust alone gets a new loopback port.
-It **does not configure the tunnel**. Keep the existing nginx origin; if the
-Photos hostname needs a route, add only that hostname using the existing
-conventions and retaining its Host header. Confirm private Access/VPN policy
-and HTTPS before exposure. No shared real-IP changes are
-made; origin-side rate limiting sees the loopback peer and is shared across
-pilot users. The site intentionally suppresses request/error logs to avoid
-capability-token leakage.
+There is **no extra nginx port**. The default socket selection is
+`80`, `[::]:80`, `443 ssl`, `[::]:443 ssl`. Existing matching listeners
+are required; the helper never creates a new protocol/socket or default host.
+Rust alone gets a new loopback port.
+
+Both virtual hosts reference your passed-in access include unchanged.
+Its policy must allow exactly your passed-in CIDRs in order, followed by
+`deny all;`. Broad default routes and loopback allowlists are rejected. The
+probe address must belong to an allowed CIDR. IPv6 is denied unless you
+explicitly allow an IPv6 network. Photos records the include's hash.
+Its HTTPS host references your passed-in existing certificate/key paths;
+files are not copied or modified.
+Certificate hostname, expiry and system-trusted chain are checked.
+
+Photos uses its own proxy settings (no unconditional WebSocket upgrade), 8 MiB
+request limit for the app's chunked uploads, and suppressed request/error logs
+to avoid capability-token leakage. Home's 1 KiB limit/CSP and Music's shared
+proxy snippet are not copied. Forwarded protocol is `$scheme`; no real-IP
+configuration is changed.
+
+The helper **does not configure the tunnel or DNS**. Exclude Photos from every
+public/wildcard tunnel route before activation, as the access include requires.
+An allowed source IP alone is not proof of private ingress. Do not add a public
+hostname route to make a failing private connection work.
 
 Do not run concurrently with nginx/systemd/package administration. The script
 checks occupied ports, hostname/zone/path/unit collisions and an effective-nginx
@@ -58,43 +71,34 @@ First install also requires empty pilot state/originals and no existing `photos`
 application schema (checked with a read-only query in the dedicated database).
 It refuses rather than adopting a catalog or migrating another running setup.
 
-## 1. Prepare and transfer a fresh source/web bundle
+## 1. Build the reviewed Git revision on Ubuntu
 
-On the Mac, from `photos/`:
+Use `~/repos/photos`. First commit/push the reviewed configuration changes on the development
+machine, then synchronize the server checkout through your normal Git workflow.
+Check `git status --short` before pulling; do not reset/clean local work or
+previous build artifacts. No helper automatically commits or pushes.
 
-```sh
-umask 077
-python3 scripts/release.py package --output data/releases/photos-pilot-deployment-source.tar.gz
-shasum -a 256 data/releases/photos-pilot-deployment-source.tar.gz
-scp data/releases/photos-pilot-deployment-source.tar.gz huckaby@192.168.4.71:photos-pilot-deployment-source.tar.gz
-```
-
-The archive excludes personal media, credentials and host binaries. It is
-**not a Linux binary**. Use a fresh filename if it already exists; neither the
-packager nor the deployer overwrites releases. Do not overwrite a remote
-filename you have not inspected. Normal SSH host-key verification applies.
-
-On Ubuntu, create a fresh private operator-owned build directory, verify the
-uploaded SHA-256 against the Mac value, inspect the archive, and extract there:
+If an earlier version was already built, use a fresh build worktree so a stale
+`bin/photos` cannot be sealed with new source. From the synchronized checkout:
 
 ```sh
-umask 077
-sha256sum ~/photos-pilot-deployment-source.tar.gz
-tar -tzf ~/photos-pilot-deployment-source.tar.gz
-mkdir ~/photos-pilot-build
-tar -xzf ~/photos-pilot-deployment-source.tar.gz -C ~/photos-pilot-build
-```
-
-`mkdir` must succeed without replacing anything. Enter the single `photos-...`
-directory shown by the archive listing. Then build **without sudo**:
-
-```sh
+cd ~/repos/photos
+git log -1 --oneline
+BUILD="$HOME/repos/photos-deploy-$(git rev-parse --short=12 HEAD)"
+git worktree add --detach "$BUILD" HEAD
+cd "$BUILD"
+npm ci --prefix web
+nice -n 10 npm run build --prefix web
+python3 scripts/release.py seal . --execute
 python3 scripts/release.py verify .
 CARGO_BUILD_JOBS=2 nice -n 10 bash scripts/build-linux.sh
 python3 scripts/release.py verify . --linux
 ```
 
+The worktree command refuses an existing destination. Preserve/review it rather
+than overwriting it. Build as the normal user, **without sudo**.
 Requires the pinned Rust **1.100.1** toolchain and existing build dependencies.
+Use Node 22.12+ within 22.x, or Node 24+. Python must be 3.11+.
 The build fetches locked Cargo dependencies, but installs no system packages.
 Do not install/replace shared tooling automatically to resolve a missing
 dependency. Compilation is limited to two jobs with lower priority, not a
@@ -102,33 +106,67 @@ guarantee of zero impact on other workloads.
 
 ## 2. Inspect and install (does not start the app)
 
-From the built release directory:
+No personal hostname, IP address, CIDR or certificate path is baked into the
+tool. Pass all six settings using flags, or a private JSON file. The tracked
+example uses reserved documentation-only addresses, which will not work as-is.
+
+From the built release directory, create an **ignored local** configuration:
+
+```sh
+umask 077
+cp -n deploy/server-config.example.json deploy/server-config.local.json
+chmod 600 deploy/server-config.local.json
+${EDITOR:-vi} deploy/server-config.local.json
+```
+
+Do not overwrite an existing local config. Replace every example with your
+own hostname, server probe address, allowed networks and existing paths.
+Do not put passwords or private-key contents in the JSON. Alternatively keep
+this mode-600 file outside the checkout and pass its absolute path.
+
+The equivalent individual arguments are:
+
+```sh
+--hostname photos.example.com --probe-address 192.0.2.10 \
+--allow-cidr 192.0.2.0/24 --access-include /etc/nginx/photos-access.conf \
+--tls-certificate /etc/letsencrypt/live/example.com/fullchain.pem \
+--tls-key /etc/letsencrypt/live/example.com/privkey.pem
+```
+
+Repeat `--allow-cidr` for each reviewed network. IPv6 probe addresses are
+supported and require the IPv6 HTTPS socket. Values are validated against
+config/command injection. Do not mix `--config` with individual arguments.
 
 ```sh
 python3 scripts/deploy-server-pilot.py
-sudo python3 -I scripts/deploy-server-pilot.py inspect-nginx
+sudo python3 -I scripts/deploy-server-pilot.py inspect-nginx --config deploy/server-config.local.json
 ```
 
-Inspection tests nginx and reads its effective configuration, but prints only
-candidate simple HTTP sockets and a configuration hash—not the full config or
-credentials. It makes no file, service or database changes. Then select the
-socket(s) used by the existing tunnel-to-nginx origin. For example, **only if
-inspection reports these and they match that origin**:
+Inspection tests nginx, reads its effective configuration and validates the
+passed-in access include/certificate. It prints HTTP/HTTPS sockets and a hash,
+not the full config or credentials. It makes no file/service/database changes.
+The IPv4+IPv6 HTTP/HTTPS sockets are defaults, but must already exist:
 
 ```sh
-sudo python3 -I scripts/deploy-server-pilot.py check --release "$PWD" --nginx-listen 80 --nginx-listen '[::]:80'
-sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --nginx-listen 80 --nginx-listen '[::]:80' --execute
+sudo python3 -I scripts/deploy-server-pilot.py check --release "$PWD" --config deploy/server-config.local.json
+sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --config deploy/server-config.local.json --execute
 ```
 
-There is no guessed listener default. If nginx uses only IPv4, select only the
-IPv4 socket; if it uses a specific IP/HTTP port, select that exact existing
-socket instead. TLS-only, stream/mail or complex listener options require
-manual review; the script will not invent certificates, add a plaintext port,
-change protocols, or copy another site's `default_server`.
-It also requires an existing explicit default host for each selected socket;
-otherwise it stops for include-order review, so adding the new site cannot
-silently replace an implicit default host. It never edits that existing default.
-The selection is saved in the deployment state for later actions.
+Do not reuse the old HTTP-only `NGINX_LISTEN` shell array. To deliberately omit
+IPv6, specify both `--nginx-listen 80 --nginx-listen 443`; the helper still
+requires matching existing HTTP/TLS listeners. Complex listener options or
+stream/mail configurations require manual review.
+
+The `zz-photos-pilot.conf` enabled-link name sorts after the normal Home/Music
+entries. Preflight must prove a current explicit default or a matching direct
+listener in an earlier, already-included site. Otherwise it refuses rather
+than silently changing an implicit default host. No other symlink is renamed.
+
+The normalized settings are saved in root-private server state at
+`/var/lib/photos-pilot/deployment.json`, outside Git. Later commands and
+`install --resume` reuse them without needing the original JSON. If you pass
+values again, they must match exactly; changes require operator review, not
+silent reconfiguration. Preserve the deployment state.
 
 Installation stages and re-verifies the release; runs actual FFmpeg/ffprobe
 version, JPEG probe and decode smoke tests using transient Photos-only units
@@ -162,7 +200,7 @@ startup/readiness check does not newly enable it at boot.
 From a separate Mac terminal, forward the private app port:
 
 ```sh
-ssh -N -L 18088:127.0.0.1:18088 huckaby@192.168.4.71
+ssh -N -L 127.0.0.1:18088:127.0.0.1:18088 user@your-server
 ```
 
 Open `http://127.0.0.1:18088`. Retrieve the first-account token on the server:
@@ -199,13 +237,16 @@ sudo python3 -I /opt/photos-pilot/current/scripts/deploy-server-pilot.py enable-
 It refuses if nginx's baseline or selected listeners changed, an enabled link
 already exists, or administrator bootstrap is unfinished. It adds only the new
 link, runs `nginx -t`, gracefully reloads nginx, then checks readiness using the
-Photos Host header on the selected existing socket(s). It does not require
+passed-in hostname with normal TLS trust/SNI through your **probe address**, not loopback.
+`curl --resolve` supplies the LAN address without changing DNS; proxies, curlrc,
+redirect following and insecure TLS bypasses are disabled. The check requires
+HTTP 301 to HTTPS, HTTPS readiness 200 from the permitted LAN, and HTTPS 403
+from loopback (including IPv6 loopback if selected). It does not require
 those nginx ports to be free—they are already serving other apps. If the config test fails, only the link it just created is
 withdrawn; live nginx is not reloaded.
 
-Keep the current tunnel-to-nginx origin unchanged. Any hostname-route addition
-still needs **separate review and configuration**.
-An origin-side HTTP check does not prove private external access. Verify the new
+Shared tunnel routes remain untouched. Verify Photos is absent from public and
+wildcard hostname routes before enabling it. The LAN checks do not prove private external access. Verify the new
 hostname and every existing app after routing; verify unauthorized external
 access is refused. Do not change the tunnel's catch-all or other hostname routes.
 
@@ -224,7 +265,7 @@ inspect it before retrying.
 For a matching incomplete install only, rerun from the original build directory:
 
 ```sh
-sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --nginx-listen 80 --nginx-listen '[::]:80' --execute --resume
+sudo python3 -I scripts/deploy-server-pilot.py install --release "$PWD" --execute --resume
 ```
 
 Resume must use the same selected listeners (adjust the example above to your
@@ -233,7 +274,7 @@ Crashes between journaling/creation, incomplete or stale (>24 hour) snapshots,
 configuration/ownership changes, and a changed shared nginx baseline require
 operator review. Do not delete deployment state to bypass guards. Completed
 deployments cannot be upgraded through this first-install helper. Old deployments
-using the superseded extra-listener design are refused, not silently rewritten.
+using earlier hardcoded, extra-listener or HTTP-only designs are refused, not silently rewritten.
 
 To withdraw only Photos:
 
@@ -251,3 +292,9 @@ only `photos-pilot.service`. Tunnel-route removal is also a separate operation.
 
 Before real-library adoption, complete the independent restore, codec/security,
 resource and exFAT acceptance gates in [server-handoff.md](server-handoff.md).
+
+This remains the first-install pilot layout: fixed Photos service/database
+names and paths, plus the completed database/demo bootstrap prerequisite. Making
+connection values portable does not turn it into a general production installer.
+Removing private values now does not remove them from existing Git history or
+old ignored bundles/reports; review those separately before sharing.

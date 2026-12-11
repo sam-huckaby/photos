@@ -34,9 +34,12 @@ ENV = Path("/etc/photos-pilot.env")
 BOOTSTRAP = Path("/etc/photos-pilot-bootstrap.env")
 UNIT = Path("/etc/systemd/system/photos-pilot.service")
 SITE = Path("/etc/nginx/sites-available/photos-pilot.conf")
-ENABLED = Path("/etc/nginx/sites-enabled/photos-pilot.conf")
+ENABLED = Path("/etc/nginx/sites-enabled/zz-photos-pilot.conf")
 STATE = PILOT / "deployment.json"
-HOST = "photos.huckaby.family"
+HOST = ACCESS = CERT = KEY = LAN = None
+ALLOWED_CIDRS = []
+CONFIG = None
+NGINX_SOCKETS = ["80", "[::]:80", "443", "[::]:443"]
 APP_PORT = 18088
 SERVICE = "photos-pilot.service"
 DIAGNOSTICS = False
@@ -58,6 +61,61 @@ class Refused(Exception):
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+def validate_config(values):
+    keys = {"hostname", "probe_address", "allowed_cidrs", "access_include", "tls_certificate", "tls_key"}
+    require(isinstance(values, dict) and set(values) == keys, "Supply all six deployment settings; unknown settings are refused")
+    host = values["hostname"]
+    require(isinstance(host, str) and len(host) <= 253 and "." in host
+            and all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                    for label in host.split(".")), "Hostname must be a DNS name, without scheme/port/config syntax")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise Refused("Use a DNS hostname, not an IP address")
+    require(isinstance(values["probe_address"], str), "Probe address must be an IP literal")
+    probe = ipaddress.ip_address(values["probe_address"])
+    require(not (probe.is_loopback or probe.is_unspecified or probe.is_multicast or "%" in str(probe)),
+            "Probe through a concrete allowed server address, not loopback/unspecified/multicast")
+    cidrs = values["allowed_cidrs"]
+    require(isinstance(cidrs, list) and cidrs and all(isinstance(value, str) for value in cidrs),
+            "Pass at least one reviewed allowed CIDR")
+    networks = [ipaddress.ip_network(value, strict=True) for value in cidrs]
+    for net in networks:
+        loopback = ipaddress.ip_network("127.0.0.0/8" if net.version == 4 else "::1/128")
+        require(net.prefixlen > 0 and not net.overlaps(loopback) and not net.is_multicast,
+                "Default routes, loopback and multicast allowlists are refused")
+    require(any(probe in net for net in networks), "Probe address must belong to a passed-in allowed CIDR")
+    normalized = {"hostname": host.lower(), "probe_address": str(probe),
+                  "allowed_cidrs": [str(net) for net in networks]}
+    require(len(set(normalized["allowed_cidrs"])) == len(networks), "Duplicate CIDRs refused")
+    for key in ("access_include", "tls_certificate", "tls_key"):
+        value = values[key]
+        require(isinstance(value, str) and re.fullmatch(r"/[A-Za-z0-9_./-]+", value)
+                and Path(value).name and str(Path(value)) == value and ".." not in Path(value).parts,
+                "Deployment paths must be absolute paths without whitespace/config metacharacters")
+        normalized[key] = value
+    return normalized
+
+
+def apply_config(values):
+    global HOST, ACCESS, CERT, KEY, LAN, ALLOWED_CIDRS, CONFIG
+    normalized = validate_config(values)
+    if CONFIG is not None:
+        require(CONFIG == normalized, "Passed-in configuration differs from saved deployment; no automatic reconfiguration")
+    CONFIG = normalized
+    HOST, LAN = normalized["hostname"], normalized["probe_address"]
+    ACCESS, CERT, KEY = (Path(normalized[key]) for key in ("access_include", "tls_certificate", "tls_key"))
+    ALLOWED_CIDRS = normalized["allowed_cidrs"]
+    return normalized
+
+
+def current_config():
+    return validate_config({"hostname": HOST, "probe_address": LAN, "allowed_cidrs": ALLOWED_CIDRS,
+                            "access_include": str(ACCESS), "tls_certificate": str(CERT), "tls_key": str(KEY)})
 
 
 def run(argv, *, env=None, timeout=120, allowed=(0,)):
@@ -142,9 +200,9 @@ WantedBy=multi-user.target
 
 
 def listener(value):
-    """Canonical plain HTTP socket; no names, options, TLS or config syntax."""
+    """Canonical numeric socket; protocol options are validated separately."""
     require(isinstance(value, str) and value and not re.search(r"[\s;{}'\"#$]", value),
-            "Use a numeric existing HTTP listen address without options")
+            "Use a numeric existing listen address without options")
     if value.isascii() and value.isdigit():
         address, port = "0.0.0.0", int(value)
     elif value.startswith("["):
@@ -198,13 +256,48 @@ def existing_http_listeners(effective):
     return sorted(sockets - blocked)
 
 
+def existing_https_listeners(effective):
+    sockets, blocked = set(), set()
+    for parts in listen_declarations(effective):
+        if not parts:
+            continue
+        try:
+            canonical, _, _ = listener(parts[0])
+        except (Refused, ValueError):
+            continue
+        if "ssl" in parts[1:] and not set(parts[1:]) - {"ssl", "default_server"}:
+            sockets.add(canonical)
+        else:
+            blocked.add(canonical)
+    return sorted(sockets - blocked)
+
+
+def earlier_site_sockets(effective):
+    """Prove an implicit default precedes our new glob entry, without editing it."""
+    result = set()
+    sections = list(re.finditer(r"^# configuration file (.+):\s*$", effective, re.M))
+    for index, section in enumerate(sections):
+        path = Path(section[1])
+        if path.parent != ENABLED.parent or path.name >= ENABLED.name:
+            continue
+        body = effective[section.end():sections[index + 1].start() if index + 1 < len(sections) else len(effective)]
+        result.update(existing_http_listeners(body))
+        result.update(existing_https_listeners(body))
+    return result
+
+
 def selected_listeners(values, effective=None):
-    require(values, "Inspect nginx, then specify existing HTTP sockets with --nginx-listen")
+    require(values, "HTTP/HTTPS listener selection is missing")
     result = [listener(value)[0] for value in values]
     require(len(result) == len(set(result)), "Duplicate nginx socket selection")
+    require(set(result) <= set(NGINX_SOCKETS) and {"80", "443"} <= set(result),
+            "Photos requires existing HTTP 80 and HTTPS 443; IPv6 sockets are optional")
+    require(("[::]:80" in result) == ("[::]:443" in result), "Select both IPv6 HTTP and HTTPS, or neither")
     if effective is not None:
-        require(set(result) <= set(existing_http_listeners(effective)),
-                "Selected socket is not an existing simple HTTP listener; TLS/options require manual review")
+        http = {value for value in result if listener(value)[2] == 80}
+        https = set(result) - http
+        require(http <= set(existing_http_listeners(effective)) and https <= set(existing_https_listeners(effective)),
+                "Selected HTTP/TLS sockets do not match existing nginx protocol/options; manual review required")
         defaults = set()
         for parts in listen_declarations(effective):
             if parts and "default_server" in parts[1:]:
@@ -212,19 +305,32 @@ def selected_listeners(values, effective=None):
                     defaults.add(listener(parts[0])[0])
                 except (Refused, ValueError):
                     continue
-        require(set(result) <= defaults,
-                "Selected socket has an implicit default host; include-order review is required before adding a site")
+        require(set(result) <= defaults | earlier_site_sockets(effective),
+                "Cannot prove existing default hosts precede Photos; include-order review required")
     return result
 
 
 def site_text(listeners):
-    directives = "\n".join("    listen " + value + ";" for value in selected_listeners(listeners))
+    selected = selected_listeners(listeners)
+    http = "\n".join("    listen " + value + ";" for value in selected if listener(value)[2] == 80)
+    https = "\n".join("    listen " + value + " ssl;" for value in selected if listener(value)[2] == 443)
     # No trust of caller-supplied forwarded headers or shared real-IP changes.
-    return f"""# Photos pilot deployment v2. Existing nginx sockets; no new listener.
+    return f"""# Photos pilot deployment v3. Existing HTTP/HTTPS sockets and private access.
 limit_req_zone $binary_remote_addr zone=photos_pilot_login:1m rate=5r/m;
 server {{
-{directives}
+{http}
     server_name {HOST};
+    include {ACCESS};
+    access_log off;
+    error_log /dev/null;
+    return 301 https://{HOST}$request_uri;
+}}
+server {{
+{https}
+    server_name {HOST};
+    ssl_certificate {CERT};
+    ssl_certificate_key {KEY};
+    include {ACCESS};
     if ($host != {HOST}) {{ return 444; }}
     client_max_body_size 8m;
     access_log off;
@@ -234,19 +340,43 @@ server {{
         limit_req zone=photos_pilot_login burst=5 nodelay;
         proxy_pass http://127.0.0.1:{APP_PORT};
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $remote_addr;
     }}
     location / {{
         proxy_pass http://127.0.0.1:{APP_PORT};
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_request_buffering off;
         proxy_read_timeout 300s;
     }}
 }}
 """
+
+
+def tls_prerequisites(expected_access=None):
+    info = ACCESS.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+            "Access include must be a root-owned, nonwritable regular file")
+    normalized = re.sub(r"\s+", " ", re.sub(r"#[^\n]*", "", ACCESS.read_text())).strip()
+    expected = " ".join(f"allow {value};" for value in ALLOWED_CIDRS) + " deny all;"
+    require(normalized == expected, "Private access include differs from the passed-in CIDRs/order; manual review required")
+    fingerprint = digest(ACCESS)
+    require(expected_access is None or expected_access == fingerprint, "Shared access include changed; no automatic rewrite")
+    for path in (CERT, KEY):
+        require(path.is_file() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022,
+                "Certificate/key missing or writable by another account")
+    require(not KEY.stat().st_mode & 0o007, "TLS private key must not be world-accessible")
+    run(["openssl", "x509", "-in", CERT, "-noout", "-checkhost", HOST])
+    run(["openssl", "x509", "-in", CERT, "-noout", "-checkend", "86400"])
+    run(["openssl", "verify", "-purpose", "sslserver", "-verify_hostname", HOST,
+         "-untrusted", CERT, CERT])
+    return fingerprint
 
 
 def environment():
@@ -338,6 +468,8 @@ def nginx_inventory():
 
 
 def initial_checks(listeners):
+    require(ipaddress.ip_address(LAN).version == 4 or "[::]:443" in listeners,
+            "IPv6 probe requires the existing IPv6 HTTPS listener")
     safe_directory(PREFIX.parent)
     require(not PREFIX.exists() and not PREFIX.is_symlink(), "Application prefix already exists")
     for path in (UNIT, SITE, ENABLED, BOOTSTRAP):
@@ -354,6 +486,7 @@ def initial_checks(listeners):
     selected_listeners(listeners, effective)
     require(HOST not in effective and "photos_pilot_login" not in effective,
             "Existing hostname/rate-limit zone found in nginx; review rather than replace")
+    tls_prerequisites()
     return fingerprint
 
 
@@ -376,7 +509,9 @@ def load_state(setup):
     state = json.loads(STATE.read_text())
     require(state.get("format") == "photos-pilot-deployment-v1" and state.get("setup_id") == setup["id"]
             and re.fullmatch(r"photos-[a-f0-9]{20}", state.get("release", "")), "Deployment identity mismatch")
-    require(state.get("routing_version") == 2, "Legacy extra-listener deployment requires manual review; no automatic conversion")
+    require(state.get("routing_version") == 4, "Legacy hardcoded deployment requires manual review; no automatic conversion")
+    apply_config(state.get("deployment_config"))
+    require(re.fullmatch("[a-f0-9]{64}", state.get("access_sha256", "")), "Missing private-access fingerprint")
     selected_listeners(state.get("nginx_listeners"))
     safe_directory(PREFIX)
     private_file(PREFIX / "deployment-owner.json")
@@ -438,6 +573,7 @@ def sandbox_smoke(directory):
 
 def install(args, setup, user):
     listeners = selected_listeners(args.nginx_listen)
+    access_fingerprint = tls_prerequisites()
     require(args.release is not None, "install/check requires --release pointing to a built Linux bundle")
     info = checked_release(args.release)
     require(info["schema_version"] == 5, "This initial pilot installer was reviewed for schema 5 only")
@@ -449,13 +585,15 @@ def install(args, setup, user):
         state = load_state(setup)
         require(state["release"] == info["id"] and not state.get("installed"), "Only the same incomplete installation may resume")
         require(state["nginx_listeners"] == listeners, "Resume must keep the same nginx socket selection")
+        require(state.get("access_sha256") == access_fingerprint, "Private access include changed")
         require(nginx_inventory()[1] == state["nginx_baseline"], "Shared nginx config changed since preflight")
     else:
         require(not args.resume, "No deployment exists to resume")
         fingerprint = initial_checks(listeners)
         state = {"format": "photos-pilot-deployment-v1", "setup_id": setup["id"],
                  "release": info["id"], "nginx_baseline": fingerprint,
-                 "routing_version": 2, "nginx_listeners": listeners}
+                 "routing_version": 4, "nginx_listeners": listeners, "access_sha256": access_fingerprint,
+                 "deployment_config": current_config()}
         # Journal first. A crash before prefix ownership is recorded requires
         # manual review, never automatic adoption or directory deletion.
         save(state)
@@ -539,6 +677,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def https_ready(listeners=NGINX_SOCKETS):
+    # --disable must be first: ignore root's curlrc. No environment proxy,
+    # redirects, -k, custom CA bypass, forged forwarding headers or DNS changes.
+    base = ["curl", "--disable", "--noproxy", "*", "--silent", "--show-error",
+            "--connect-timeout", "5", "--max-time", "15"]
+    address = f"[{LAN}]" if ":" in LAN else LAN
+    redirect = run([*base, "--proto", "=http", "--resolve", f"{HOST}:80:{address}",
+                    "--output", "/dev/null", "--write-out", "%{http_code} %{redirect_url}",
+                    f"http://{HOST}/api/v1/ready"])
+    require(redirect == f"301 https://{HOST}/api/v1/ready", "Photos HTTP redirect check failed")
+    result = run([*base, "--proto", "=https", "--resolve", f"{HOST}:443:{address}",
+                  "--fail", "--output", "/dev/null", "--write-out", "%{http_code}",
+                  f"https://{HOST}/api/v1/ready"])
+    require(result == "200", "Photos verified HTTPS readiness failed")
+    for address in ["127.0.0.1", *(["[::1]"] if "[::]:443" in listeners else [])]:
+        denied = run([*base, "--proto", "=https", "--resolve", f"{HOST}:443:{address}",
+                      "--output", "/dev/null", "--write-out", "%{http_code}",
+                      f"https://{HOST}/api/v1/ready"])
+        require(denied == "403", "Photos loopback access was not denied by the passed-in private policy")
+
+
 def wait_ready():
     for attempt in range(20):
         try:
@@ -571,6 +730,7 @@ def control(action, state, ingress_confirmed):
         require(ingress_confirmed, "Review private tunnel/Access policy, then pass --confirm-private-ingress")
         require(state.get("bootstrap_disabled"), "Create the administrator over SSH forwarding and finish-bootstrap before ingress")
         ready(APP_PORT)
+        tls_prerequisites(state.get("access_sha256"))
         require(not ENABLED.exists() and not ENABLED.is_symlink(), "Existing enabled-site path refused")
         effective, fingerprint = nginx_inventory()
         require(fingerprint == state["nginx_baseline"], "nginx changed since installation; shared config will not be overwritten")
@@ -589,11 +749,8 @@ def control(action, state, ingress_confirmed):
         run(["systemctl", "reload", "nginx"])
         state["proxy_enabled"] = True
         save(state)
-        for value in listeners:
-            _, address, port = listener(value)
-            address = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(address, address)
-            ready(port, HOST, address)
-        print(f"nginx site ready for {HOST} -> 127.0.0.1:{APP_PORT} on existing sockets: {', '.join(listeners)}")
+        https_ready(listeners)
+        print(f"Verified HTTPS nginx site ready for {HOST} -> 127.0.0.1:{APP_PORT} on existing sockets: {', '.join(listeners)}")
         print("Existing nginx sites and tunnel routes remain unchanged.")
     elif action == "disable-proxy":
         require(state.get("proxy_intended") and ENABLED.is_symlink() and os.readlink(ENABLED) == str(SITE),
@@ -633,29 +790,67 @@ def main():
     parser.add_argument("action", choices=["plan", "inspect-nginx", "check", "install", "start", "finish-bootstrap", "enable-boot",
                                           "enable-proxy", "disable-proxy", "stop"], nargs="?", default="plan")
     parser.add_argument("--release", type=Path)
+    parser.add_argument("--config", type=Path, help="Private JSON file with the six deployment settings (or pass flags below)")
+    parser.add_argument("--hostname")
+    parser.add_argument("--probe-address", help="Concrete server IP reachable from its own LAN/private route")
+    parser.add_argument("--allow-cidr", action="append", dest="allowed_cidrs")
+    parser.add_argument("--access-include")
+    parser.add_argument("--tls-certificate")
+    parser.add_argument("--tls-key")
     parser.add_argument("--nginx-listen", action="append",
-                        help="Existing simple HTTP socket; repeat for IPv4/IPv6 after inspect-nginx")
+                        help="Existing 80/443 socket; defaults to the reviewed IPv4+IPv6 HTTP/HTTPS sockets")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--confirm-private-ingress", action="store_true")
     args = parser.parse_args()
-    print(f"Photos pilot: existing nginx -> {HOST} -> Rust 127.0.0.1:{APP_PORT}; no extra nginx listener")
+    settings = {"hostname": args.hostname, "probe_address": args.probe_address,
+                "allowed_cidrs": args.allowed_cidrs, "access_include": args.access_include,
+                "tls_certificate": args.tls_certificate, "tls_key": args.tls_key}
+    supplied = any(value is not None for value in settings.values())
+    require(not (args.config and supplied), "Use either --config or individual deployment flags, not both")
+    if args.config:
+        info = args.config.lstat()
+        require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077, "Configuration file must be private (mode 600), regular and not a symlink")
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                require(key not in result, "Duplicate JSON configuration key")
+                result[key] = value
+            return result
+        apply_config(json.loads(args.config.read_text(), object_pairs_hook=unique))
+    elif supplied:
+        apply_config(settings)
+    listeners_supplied = args.nginx_listen is not None
+    if args.nginx_listen is None:
+        args.nginx_listen = list(NGINX_SOCKETS)
+    print(f"Photos pilot: existing nginx HTTPS -> {HOST or '<hostname required>'} -> Rust 127.0.0.1:{APP_PORT}; HTTP redirects to HTTPS")
     print("start will enable only photos-pilot.service at boot after readiness passes.")
     print(f"Only {PREFIX}, {UNIT}, {SITE}, {ENABLED}, {STATE}, and Photos bootstrap/runtime/snapshot files are in scope.")
-    print("No package installs/upgrades, shared nginx edits, tunnel edits, PostgreSQL administration, /mnt/Media access or real-library indexing.")
+    print("Configured access include and TLS certificate are read-only. No package installs/upgrades, shared nginx edits, tunnel edits, PostgreSQL administration, /mnt/Media access or real-library indexing.")
     if args.action == "plan" or (args.action not in ("check", "inspect-nginx") and not args.execute):
         print("PLAN ONLY. See docs/server-pilot-deployment.md for build, checks and separate activation steps.")
         return
     if args.action == "inspect-nginx":
+        require(CONFIG is not None, "Pass --config or all six deployment settings for first inspection")
         require(platform.system() == "Linux" and os.geteuid() == 0, "Inspect on the Ubuntu host with sudo")
         effective, fingerprint = nginx_inventory()
         print("Existing simple HTTP sockets (select those used by your tunnel's nginx origin):")
         for value in existing_http_listeners(effective):
             print("  --nginx-listen " + value)
+        print("Existing simple HTTPS sockets:")
+        for value in existing_https_listeners(effective):
+            print("  --nginx-listen " + value + " (ssl)")
+        tls_prerequisites()
         print("Effective configuration SHA-256: " + fingerprint)
-        print("TLS/complex listener options are not auto-configured. No files/services changed.")
+        print("Configured certificate and private access checked. Complex listener options require manual review. No files/services changed.")
         return
     setup, user = prerequisites(runtime=args.action not in ("stop", "disable-proxy"))
+    if args.action in ("check", "install"):
+        if args.resume:
+            saved = load_state(setup)
+            if not listeners_supplied:
+                args.nginx_listen = saved["nginx_listeners"]
+        require(CONFIG is not None, "Pass --config or all six deployment settings for initial check/install")
     if args.action == "check":
         require(args.release is not None, "--release is required")
         checked_release(args.release)

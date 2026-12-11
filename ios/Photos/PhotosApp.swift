@@ -42,7 +42,7 @@ struct ContentView: View {
             List {
                 if engine.api == nil {
                     Section("Connect to your private server") {
-                        TextField("https://photos.huckaby.family", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        TextField("https://photos.example.com", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         TextField("Email", text: $email).keyboardType(.emailAddress).textContentType(.username).textInputAutocapitalization(.never)
                         SecureField("Password", text: $password).textContentType(.password)
                         Button(connecting ? "Connecting…" : "Connect") {

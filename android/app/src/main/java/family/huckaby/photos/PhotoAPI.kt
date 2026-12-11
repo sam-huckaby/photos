@@ -18,7 +18,7 @@ fun validateServer(value: String): String {
     val uri = URI(value)
     require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
         uri.query == null && uri.fragment == null && (uri.path.isNullOrEmpty() || uri.path == "/")) {
-        "Use a private HTTPS origin, such as https://photos.huckaby.family"
+        "Use a private HTTPS origin, such as https://photos.example.com"
     }
     return value.trimEnd('/')
 }

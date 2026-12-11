@@ -11,8 +11,9 @@ nginx, tunnel routing or the Photos service.
 
 After bootstrap, [server-pilot-deployment.md](server-pilot-deployment.md) describes
 the separately confirmed first-install application helper for
-`photos.huckaby.family`, the Rust app's loopback port, a normal nginx virtual host
-on explicitly selected existing HTTP sockets, disabled-by-default nginx site,
+an explicitly configured hostname, the Rust app's loopback port, a normal nginx virtual host
+on the reviewed existing HTTP/HTTPS sockets, passed-in certificate and private
+access include (neither modified), disabled-by-default nginx site,
 administrator bootstrap and narrow withdrawal. It does not edit tunnel routes
 or shared nginx configuration.
 

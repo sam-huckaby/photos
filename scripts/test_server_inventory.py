@@ -15,7 +15,7 @@ spec.loader.exec_module(inventory)
 
 class ServerInventoryTests(unittest.TestCase):
     def test_host_and_ssh_options_do_not_allow_command_or_password_injection(self):
-        for host in ["server", "sam@192.168.1.2", "sam@2001:db8::1", "sam@[::1]"]:
+        for host in ["server", "operator@192.0.2.10", "operator@2001:db8::1", "operator@[::1]"]:
             self.assertIn(inventory.validate_host(host), inventory.ssh_command(host))
         for host in ["-oProxyCommand=bad", "host; touch something", "user:password@host", "user@host -p 22", "a@b@c", "ssh://host", "sam@[::1", "fe80::1%eth0;bad"]:
             with self.assertRaises(ValueError):

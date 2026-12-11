@@ -9,6 +9,7 @@
 /web/dist/
 /data/
 /.env
+/deploy/server-config.local.json
 *.sqlite*
 *.db
 /android/.gradle/
