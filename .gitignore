@@ -1,0 +1,28 @@
+# Personal demo media must never be committed.
+/demo-media/
+
+# macOS filesystem metadata
+.DS_Store
+/target/
+/node_modules/
+/web/node_modules/
+/web/dist/
+/data/
+/.env
+*.sqlite*
+*.db
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+/ios/.build/
+/ios/DerivedData/
+*.xcuserstate
+xcuserdata/
+/web/test-results/
+/web/playwright-report/
+*.tsbuildinfo
+__pycache__/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

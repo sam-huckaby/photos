@@ -1,0 +1,13 @@
+.gallery-layout{position:relative;min-width:0}
+.gallery-layout.with-dates{padding-right:64px}
+.date-scrubber{position:absolute;right:0;top:18px;bottom:18px;width:58px;color:#899187;user-select:none;z-index:4}
+.date-track{position:absolute;inset:0 0 0 8px;cursor:ns-resize;touch-action:none;border-radius:8px}
+.date-track::after{content:"";position:absolute;right:8px;top:0;bottom:0;width:1px;background:#e3e8e0}
+.date-tick{position:absolute;right:8px;width:5px;height:1px;background:#ccd4c6;pointer-events:none;z-index:1}
+.date-tick.year{width:9px;background:#a6b39e}
+.date-tick>span{position:absolute;right:14px;top:-6px;font-size:10px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.date-handle{position:absolute;right:4px;width:9px;height:28px;transform:translateY(-50%);border-radius:5px;background:#6d8c73;z-index:2;pointer-events:none;transition:width .15s,background .15s}
+.date-tooltip{position:absolute;right:22px;top:50%;transform:translateY(-50%);white-space:nowrap;background:#35664c;color:white;padding:9px 13px;border-radius:6px;font-size:12px;box-shadow:0 2px 8px #0002;opacity:0;transition:opacity .12s}
+.date-scrubber:hover .date-tooltip,.date-scrubber.scrubbing .date-tooltip,.date-track:focus-visible .date-tooltip{opacity:1}
+.date-scrubber:hover .date-handle,.date-scrubber.scrubbing .date-handle{width:13px;background:#35664c}
+@media(max-width:720px){.gallery-layout.with-dates{padding-right:44px}.date-scrubber{width:42px}.date-track{left:0}.date-tick>span{right:12px;font-size:9px}.date-tooltip{font-size:11px}}

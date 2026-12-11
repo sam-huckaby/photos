@@ -1,0 +1,5 @@
+.trash-date-toggle{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.trash-date-toggle button{border:0;background:white;padding:8px 10px;font-size:12px;color:var(--muted)}
+.trash-date-toggle button[aria-pressed=true]{background:#e6eee7;color:var(--accent);font-weight:600}
+.trash-date-toggle button+button{border-left:1px solid var(--line)}
+.trash-notice{line-height:1.6}

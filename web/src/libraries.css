@@ -1,0 +1,12 @@
+.library-settings{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.library-settings form{margin-top:18px}
+.library-settings form>.secondary{align-self:flex-start}
+.library-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.source-path{font-size:12px;overflow-wrap:anywhere}
+.source-entry,.ingest-run{padding:18px 0;border-bottom:1px solid var(--line)}
+.ingest-run progress{width:100%;height:8px;accent-color:var(--accent);margin-bottom:16px}
+.ingest-run .panel-heading{gap:12px}
+.ingest-run .source-path{margin-top:10px}
+.library-buttons{display:flex;justify-content:space-between;align-items:center;margin-top:-15px;margin-bottom:15px;padding:0 5px}
+.library-buttons .text-button{font-size:11px}
+@media(max-width:1100px){.library-settings{grid-template-columns:1fr}}

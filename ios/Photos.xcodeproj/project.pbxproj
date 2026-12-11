@@ -1,0 +1,35 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {};
+objectVersion = 56;
+objects = {
+0AF37A129C8C2AFBD4C1B390 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTransfers.swift; sourceTree = "<group>"; };
+97752D7FD1FF1B6B369046C8 = { isa = PBXBuildFile; fileRef = 0AF37A129C8C2AFBD4C1B390; };
+A82783EA5501A4A7FD34A592 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupEngine.swift; sourceTree = "<group>"; };
+23D3A553737D0681F2256A6A = { isa = PBXBuildFile; fileRef = A82783EA5501A4A7FD34A592; };
+FCDAA7CC9C049ACEB5F20BDE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAPI.swift; sourceTree = "<group>"; };
+DE8CCE4E1F29C65204414752 = { isa = PBXBuildFile; fileRef = FCDAA7CC9C049ACEB5F20BDE; };
+8C0AA34FDDBD2CA0857314F1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosApp.swift; sourceTree = "<group>"; };
+3571820655119926804E7D1E = { isa = PBXBuildFile; fileRef = 8C0AA34FDDBD2CA0857314F1; };
+30D2C459680254770509F56F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadLedger.swift; sourceTree = "<group>"; };
+AEEE79E4F63EC1E2408DB69A = { isa = PBXBuildFile; fileRef = 30D2C459680254770509F56F; };
+9CEEC13202AFBF12EE3ABB99 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+A8792157CB4F27FB949C035F = { isa = PBXFileReference; explicitFileType = wrapper.application; path = Photos.app; sourceTree = BUILT_PRODUCTS_DIR; };
+878A52FC5FF6A57D50B7B870 = { isa = PBXGroup; children = (0AF37A129C8C2AFBD4C1B390,A82783EA5501A4A7FD34A592,FCDAA7CC9C049ACEB5F20BDE,8C0AA34FDDBD2CA0857314F1,30D2C459680254770509F56F,9CEEC13202AFBF12EE3ABB99); path = Photos; sourceTree = "<group>"; };
+0A3E27B8CA818264D75C8D81 = { isa = PBXGroup; children = (A8792157CB4F27FB949C035F); name = Products; sourceTree = "<group>"; };
+4813494D137E1631BBA301D5 = { isa = PBXGroup; children = (878A52FC5FF6A57D50B7B870,0A3E27B8CA818264D75C8D81); sourceTree = "<group>"; };
+DE62F1BD2E122BBF6BD45B9C = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (97752D7FD1FF1B6B369046C8,23D3A553737D0681F2256A6A,DE8CCE4E1F29C65204414752,3571820655119926804E7D1E,AEEE79E4F63EC1E2408DB69A); runOnlyForDeploymentPostprocessing = 0; };
+CCC8ECE80271796AF54350E8 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+8A7588AD5FA397C62F95C6FE = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+73EBF6644258C120893E685D = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES;  SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; }; };
+0B0C687DF8B6B8DC790B519C = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES;  SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; }; };
+76F8DEC3DFE0BDB465198890 = { isa = XCConfigurationList; buildConfigurations = (73EBF6644258C120893E685D,0B0C687DF8B6B8DC790B519C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+6C7EFF6369083C8E1F2B1994 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; PRODUCT_BUNDLE_IDENTIFIER = family.huckaby.photos; PRODUCT_NAME = Photos; PRODUCT_MODULE_NAME = PhotosClient; INFOPLIST_FILE = Photos/Info.plist; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGN_STYLE = Automatic; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; }; };
+DD75E2CB1C510A828AC72D96 = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; PRODUCT_BUNDLE_IDENTIFIER = family.huckaby.photos; PRODUCT_NAME = Photos; PRODUCT_MODULE_NAME = PhotosClient; INFOPLIST_FILE = Photos/Info.plist; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGN_STYLE = Automatic; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; }; };
+1B672BF3DA427763BF644BE3 = { isa = XCConfigurationList; buildConfigurations = (6C7EFF6369083C8E1F2B1994,DD75E2CB1C510A828AC72D96); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+34A04005BCAF206EEC990BD9 = { isa = PBXNativeTarget; buildConfigurationList = 1B672BF3DA427763BF644BE3; buildPhases = (DE62F1BD2E122BBF6BD45B9C,8A7588AD5FA397C62F95C6FE,CCC8ECE80271796AF54350E8); buildRules = (); dependencies = (); name = Photos; productName = Photos; productReference = A8792157CB4F27FB949C035F; productType = "com.apple.product-type.application"; };
+244210E48437B6556980A702 = { isa = PBXProject; attributes = { LastUpgradeCheck = 2600; }; buildConfigurationList = 76F8DEC3DFE0BDB465198890; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 4813494D137E1631BBA301D5; productRefGroup = 0A3E27B8CA818264D75C8D81; projectDirPath = ""; projectRoot = ""; targets = (34A04005BCAF206EEC990BD9); };
+};
+rootObject = 244210E48437B6556980A702;
+}

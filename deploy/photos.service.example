@@ -1,0 +1,54 @@
+[Unit]
+Description=Private family photo library
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/Media/PhotoLibrary
+
+[Service]
+Type=simple
+User=photos
+Group=photos
+WorkingDirectory=/opt/photos/current
+EnvironmentFile=/etc/photos.env
+ExecStart=/opt/photos/current/bin/photos --require-marker serve --bind 127.0.0.1:8088 --web /opt/photos/current/web/dist
+Environment=PATH=/opt/photos/current/deploy/media-sandbox:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillMode=control-group
+StateDirectory=photos
+StateDirectoryMode=0700
+CacheDirectory=photos
+CacheDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# Bubblewrap needs unprivileged user namespaces. Do not enable RestrictNamespaces
+# or MemoryDenyWriteExecute without testing the media/Python runtimes.
+# No parser fallback: install bubblewrap and verify the wrappers on Linux.
+ReadWritePaths=/mnt/Media/PhotoLibrary
+# For each deliberately approved indexed source, add its mount dependency above.
+# ProtectSystem=strict permits read-only indexing but blocks Trash/Restore writes
+# until the specific source folder is also listed, e.g.:
+# ReadWritePaths=/mnt/Media/Family
+# Never grant broad filesystem write access solely to make a source path work.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# Starting guardrails only: measure representative codecs before relying on them.
+# These include all child processes. Optional CLIP can use >1 GiB by itself:
+# re-benchmark the combined workload before enabling it with this 2 GiB cap.
+MemoryHigh=768M
+MemoryMax=2G
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target

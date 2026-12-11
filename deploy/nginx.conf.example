@@ -1,0 +1,46 @@
+# EXAMPLE ONLY. Does not establish VPN-only reachability.
+# Apply your private ingress/DNS policy before enabling any virtual host.
+# Add in nginx's http context:
+limit_req_zone $binary_remote_addr zone=photos_login:1m rate=5r/m;
+
+server {
+    listen 443 ssl;
+    server_name photos.example.invalid;
+    ssl_certificate /path/to/certificate/fullchain.pem;
+    ssl_certificate_key /path/to/certificate/privkey.pem;
+    client_max_body_size 8m;
+    # No capability tokens, resource paths, query strings or credentials in logs.
+    # Configure a separate sanitized log format if request logging is needed.
+    access_log off;
+    error_log /var/log/nginx/photos-error.log crit;
+    limit_req_status 429;
+
+    location ~ ^/api/v1/auth/(login|bootstrap)$ {
+        limit_req zone=photos_login burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location /api/v1/media/ {
+        # Short-lived capability URLs must not be recorded in access logs.
+        access_log off;
+        error_log /dev/null;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300s;
+    }
+    location /api/v1/exports/file/ {
+        access_log off;
+        error_log /dev/null;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300s;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+    }
+}

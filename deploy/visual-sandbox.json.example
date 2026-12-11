@@ -1,0 +1,4 @@
+{
+  "python": "/opt/photos/visual-venv/bin/python",
+  "cache": "/var/cache/photos"
+}

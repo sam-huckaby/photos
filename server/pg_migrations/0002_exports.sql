@@ -1,0 +1,5 @@
+CREATE TABLE exports(
+ id TEXT PRIMARY KEY,hash TEXT UNIQUE NOT NULL,token_id TEXT NOT NULL REFERENCES tokens(id),
+ asset_ids TEXT NOT NULL,path TEXT NOT NULL,size BIGINT NOT NULL,
+ expires_at BIGINT NOT NULL
+);
